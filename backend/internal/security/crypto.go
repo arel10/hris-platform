@@ -1,0 +1,96 @@
+package security
+
+import (
+	"crypto/aes"
+	"crypto/cipher"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/hex"
+	"errors"
+	"fmt"
+)
+
+// Cipher mengenkripsi field sensitif dengan AES-256-GCM.
+// Format ciphertext: [key_version (1 byte)] [nonce (12 byte)] [ciphertext+tag].
+type Cipher struct {
+	keys    map[byte]cipher.AEAD
+	current byte
+}
+
+func NewCipher(keys map[byte][]byte, current byte) (*Cipher, error) {
+	c := &Cipher{keys: map[byte]cipher.AEAD{}, current: current}
+	for v, k := range keys {
+		block, err := aes.NewCipher(k)
+		if err != nil {
+			return nil, err
+		}
+		gcm, err := cipher.NewGCM(block)
+		if err != nil {
+			return nil, err
+		}
+		c.keys[v] = gcm
+	}
+	if _, ok := c.keys[current]; !ok {
+		return nil, errors.New("kunci enkripsi aktif tidak ditemukan")
+	}
+	return c, nil
+}
+
+// Encrypt menerima additional data (misal ID entitas) agar ciphertext terikat ke konteksnya.
+func (c *Cipher) Encrypt(plaintext, aad []byte) ([]byte, error) {
+	gcm := c.keys[c.current]
+	nonce := make([]byte, gcm.NonceSize())
+	if _, err := rand.Read(nonce); err != nil {
+		return nil, err
+	}
+	out := append([]byte{c.current}, nonce...)
+	return gcm.Seal(out, nonce, plaintext, aad), nil
+}
+
+func (c *Cipher) Decrypt(data, aad []byte) ([]byte, error) {
+	if len(data) < 1 {
+		return nil, errors.New("ciphertext tidak valid")
+	}
+	gcm, ok := c.keys[data[0]]
+	if !ok {
+		return nil, fmt.Errorf("versi kunci %d tidak dikenal", data[0])
+	}
+	ns := gcm.NonceSize()
+	if len(data) < 1+ns+gcm.Overhead() {
+		return nil, errors.New("ciphertext tidak valid")
+	}
+	return gcm.Open(nil, data[1:1+ns], data[1+ns:], aad)
+}
+
+// RandomToken menghasilkan token acak 256-bit (base64url) memakai crypto/rand.
+func RandomToken() (string, error) {
+	b := make([]byte, 32)
+	if _, err := rand.Read(b); err != nil {
+		return "", err
+	}
+	return base64.RawURLEncoding.EncodeToString(b), nil
+}
+
+// HashToken: SHA-256 hex; hanya hash yang disimpan di database.
+func HashToken(token string) string {
+	sum := sha256.Sum256([]byte(token))
+	return hex.EncodeToString(sum[:])
+}
+
+// NewRecoveryCode menghasilkan kode format XXXXX-XXXXX (alfabet tanpa karakter ambigu).
+func NewRecoveryCode() (string, error) {
+	const alphabet = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
+	b := make([]byte, 10)
+	if _, err := rand.Read(b); err != nil {
+		return "", err
+	}
+	out := make([]byte, 0, 11)
+	for i, x := range b {
+		if i == 5 {
+			out = append(out, '-')
+		}
+		out = append(out, alphabet[int(x)%len(alphabet)])
+	}
+	return string(out), nil
+}

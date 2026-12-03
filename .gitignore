@@ -1,0 +1,54 @@
+# ---- Secrets & environment (jangan pernah di-commit) ----
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+secrets/
+
+# ---- Node / Next.js (frontend) ----
+node_modules/
+.next/
+out/
+next-env.d.ts
+*.tsbuildinfo
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+pnpm-debug.log*
+.pnpm-store/
+coverage/
+
+# ---- Go (backend) ----
+backend/bin/
+*.exe
+*.exe~
+*.dll
+*.so
+*.dylib
+*.test
+*.out
+go.work
+go.work.sum
+
+# ---- Data lokal & scratch ----
+.scratch-pg/
+pgdata/
+miniodata/
+*.sql.gz
+*.dump
+*.bak
+
+# ---- Logs ----
+*.log
+logs/
+
+# ---- IDE / OS ----
+.vscode/*
+!.vscode/extensions.json
+.idea/
+*.swp
+*.swo
+.DS_Store
+Thumbs.db
+desktop.ini

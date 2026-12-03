@@ -1,0 +1,172 @@
+package auth
+
+import (
+	"net/http"
+	"strings"
+
+	"hris/internal/httpx"
+	"hris/internal/rbac"
+	"hris/internal/security"
+)
+
+type Handler struct {
+	svc          *Service
+	mw           *rbac.Middleware
+	loginIPLimit *httpx.RateLimiter
+	emailLimit   *httpx.RateLimiter
+}
+
+func NewHandler(svc *Service, mw *rbac.Middleware, loginIP, email *httpx.RateLimiter) *Handler {
+	return &Handler{svc: svc, mw: mw, loginIPLimit: loginIP, emailLimit: email}
+}
+
+// Register memasang rute /auth/* pada mux (prefix /api/v1 sudah ditangani pemanggil).
+func (h *Handler) Register(mux *http.ServeMux) {
+	ipLimited := httpx.RateLimitByIP(h.loginIPLimit)
+	full := h.mw.Authenticate(security.StageFull)
+	setupOrFull := h.mw.Authenticate(security.StageSetup2FA, security.StageFull)
+	pending := h.mw.Authenticate(security.StagePending2FA)
+
+	mux.Handle("POST /auth/login", ipLimited(http.HandlerFunc(h.login)))
+	mux.Handle("POST /auth/2fa/verify", ipLimited(pending(http.HandlerFunc(h.verify2FA))))
+	mux.Handle("POST /auth/2fa/setup", setupOrFull(http.HandlerFunc(h.setup2FA)))
+	mux.Handle("POST /auth/2fa/confirm", ipLimited(setupOrFull(http.HandlerFunc(h.confirm2FA))))
+	mux.Handle("POST /auth/activate", ipLimited(http.HandlerFunc(h.activate)))
+	mux.Handle("POST /auth/refresh", http.HandlerFunc(h.refresh))
+	mux.Handle("POST /auth/logout", http.HandlerFunc(h.logout))
+	mux.Handle("GET /auth/me", setupOrFull(http.HandlerFunc(h.me)))
+	mux.Handle("PATCH /auth/me/password", full(http.HandlerFunc(h.changePassword)))
+}
+
+func (h *Handler) login(w http.ResponseWriter, r *http.Request) {
+	var in struct {
+		Email    string `json:"email"`
+		Password string `json:"password"`
+	}
+	if err := httpx.DecodeJSON(r, &in); err != nil {
+		httpx.Fail(w, r, err)
+		return
+	}
+	in.Email = strings.ToLower(strings.TrimSpace(in.Email))
+	if in.Email == "" || in.Password == "" {
+		httpx.Fail(w, r, httpx.Validation(httpx.Detail{Field: "email", Issue: "Email dan password wajib diisi"}))
+		return
+	}
+	if !h.emailLimit.Allow(in.Email) {
+		w.Header().Set("Retry-After", "900")
+		httpx.Fail(w, r, httpx.ErrTooMany)
+		return
+	}
+	res, err := h.svc.Login(r.Context(), w, in.Email, in.Password)
+	if err != nil {
+		httpx.Fail(w, r, err)
+		return
+	}
+	httpx.JSON(w, r, http.StatusOK, res)
+}
+
+func (h *Handler) verify2FA(w http.ResponseWriter, r *http.Request) {
+	var in struct {
+		Code string `json:"code"`
+	}
+	if err := httpx.DecodeJSON(r, &in); err != nil || strings.TrimSpace(in.Code) == "" {
+		httpx.Fail(w, r, httpx.Validation(httpx.Detail{Field: "code", Issue: "Kode wajib diisi"}))
+		return
+	}
+	p := rbac.PrincipalFrom(r.Context())
+	res, err := h.svc.Verify2FA(r.Context(), w, p.UserID, in.Code)
+	if err != nil {
+		httpx.Fail(w, r, err)
+		return
+	}
+	httpx.JSON(w, r, http.StatusOK, res)
+}
+
+func (h *Handler) setup2FA(w http.ResponseWriter, r *http.Request) {
+	res, err := h.svc.Setup2FA(r.Context(), rbac.PrincipalFrom(r.Context()))
+	if err != nil {
+		httpx.Fail(w, r, err)
+		return
+	}
+	httpx.JSON(w, r, http.StatusOK, res)
+}
+
+func (h *Handler) confirm2FA(w http.ResponseWriter, r *http.Request) {
+	var in struct {
+		Code string `json:"code"`
+	}
+	if err := httpx.DecodeJSON(r, &in); err != nil || strings.TrimSpace(in.Code) == "" {
+		httpx.Fail(w, r, httpx.Validation(httpx.Detail{Field: "code", Issue: "Kode wajib diisi"}))
+		return
+	}
+	codes, err := h.svc.Confirm2FA(r.Context(), w, rbac.PrincipalFrom(r.Context()), in.Code)
+	if err != nil {
+		httpx.Fail(w, r, err)
+		return
+	}
+	httpx.JSON(w, r, http.StatusOK, map[string]any{"recovery_codes": codes})
+}
+
+func (h *Handler) activate(w http.ResponseWriter, r *http.Request) {
+	var in struct {
+		Token         string `json:"token"`
+		NewPassword   string `json:"new_password"`
+		AcceptPrivacy bool   `json:"accept_privacy"`
+	}
+	if err := httpx.DecodeJSON(r, &in); err != nil {
+		httpx.Fail(w, r, err)
+		return
+	}
+	if in.Token == "" {
+		httpx.Fail(w, r, httpx.Validation(httpx.Detail{Field: "token", Issue: "Token wajib diisi"}))
+		return
+	}
+	res, err := h.svc.Activate(r.Context(), w, in.Token, in.NewPassword, in.AcceptPrivacy)
+	if err != nil {
+		httpx.Fail(w, r, err)
+		return
+	}
+	httpx.JSON(w, r, http.StatusOK, res)
+}
+
+func (h *Handler) refresh(w http.ResponseWriter, r *http.Request) {
+	raw := ""
+	if c, err := r.Cookie(rbac.CookieRefresh); err == nil {
+		raw = c.Value
+	}
+	me, err := h.svc.Refresh(r.Context(), w, raw)
+	if err != nil {
+		httpx.Fail(w, r, err)
+		return
+	}
+	httpx.JSON(w, r, http.StatusOK, me)
+}
+
+func (h *Handler) logout(w http.ResponseWriter, r *http.Request) {
+	raw := ""
+	if c, err := r.Cookie(rbac.CookieRefresh); err == nil {
+		raw = c.Value
+	}
+	h.svc.Logout(r.Context(), w, raw)
+	httpx.JSON(w, r, http.StatusOK, map[string]any{"logged_out": true})
+}
+
+func (h *Handler) me(w http.ResponseWriter, r *http.Request) {
+	httpx.JSON(w, r, http.StatusOK, MeFromPrincipal(rbac.PrincipalFrom(r.Context())))
+}
+
+func (h *Handler) changePassword(w http.ResponseWriter, r *http.Request) {
+	var in struct {
+		CurrentPassword string `json:"current_password"`
+		NewPassword     string `json:"new_password"`
+	}
+	if err := httpx.DecodeJSON(r, &in); err != nil {
+		httpx.Fail(w, r, err)
+		return
+	}
+	if err := h.svc.ChangePassword(r.Context(), w, rbac.PrincipalFrom(r.Context()), in.CurrentPassword, in.NewPassword); err != nil {
+		httpx.Fail(w, r, err)
+		return
+	}
+	httpx.JSON(w, r, http.StatusOK, map[string]any{"changed": true})
+}
