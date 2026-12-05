@@ -39,7 +39,7 @@ type Logger struct{}
 
 func NewLogger() *Logger { return &Logger{} }
 
-var sensitiveKeys = []string{"password", "token", "secret", "recovery", "national_id", "nik", "npwp", "account_number", "hash", "totp"}
+var sensitiveKeys = []string{"password", "token", "secret", "recovery", "national_id", "nik", "npwp", "account_number", "hash", "totp", "authorization", "cookie", "bpjs"}
 
 // Mask menyamarkan field rahasia secara rekursif sebelum disimpan.
 func Mask(v any) any {
@@ -67,8 +67,8 @@ func Mask(v any) any {
 
 func isSensitive(key string) bool {
 	k := strings.ToLower(key)
-	// field "…_count" (mis. recovery_codes_count) bukan rahasia
-	if strings.HasSuffix(k, "_count") {
+	// Metadata non-rahasia (jumlah, status terisi, atau 4 digit terakhir) tetap disimpan agar audit log informatif.
+	if strings.HasSuffix(k, "_count") || strings.HasSuffix(k, "_last4") || strings.HasSuffix(k, "_set") {
 		return false
 	}
 	for _, s := range sensitiveKeys {

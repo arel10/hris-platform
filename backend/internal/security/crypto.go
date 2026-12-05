@@ -3,6 +3,7 @@ package security
 import (
 	"crypto/aes"
 	"crypto/cipher"
+	"crypto/hmac"
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/base64"
@@ -16,11 +17,17 @@ import (
 type Cipher struct {
 	keys    map[byte]cipher.AEAD
 	current byte
+	// blindKey: kunci HMAC stabil (dari versi kunci terendah) agar blind index tetap konsisten saat rotasi.
+	blindKey []byte
 }
 
 func NewCipher(keys map[byte][]byte, current byte) (*Cipher, error) {
 	c := &Cipher{keys: map[byte]cipher.AEAD{}, current: current}
+	var lowest byte
 	for v, k := range keys {
+		if lowest == 0 || v < lowest {
+			lowest = v
+		}
 		block, err := aes.NewCipher(k)
 		if err != nil {
 			return nil, err
@@ -31,10 +38,22 @@ func NewCipher(keys map[byte][]byte, current byte) (*Cipher, error) {
 		}
 		c.keys[v] = gcm
 	}
+	if lowest != 0 {
+		mac := hmac.New(sha256.New, keys[lowest])
+		mac.Write([]byte("hris:blind-index:v1"))
+		c.blindKey = mac.Sum(nil)
+	}
 	if _, ok := c.keys[current]; !ok {
 		return nil, errors.New("kunci enkripsi aktif tidak ditemukan")
 	}
 	return c, nil
+}
+
+// BlindIndex menghasilkan HMAC-SHA256 (hex) deterministik untuk pencarian/cek duplikasi tanpa dekripsi.
+func (c *Cipher) BlindIndex(value string) string {
+	mac := hmac.New(sha256.New, c.blindKey)
+	mac.Write([]byte(value))
+	return hex.EncodeToString(mac.Sum(nil))
 }
 
 // Encrypt menerima additional data (misal ID entitas) agar ciphertext terikat ke konteksnya.

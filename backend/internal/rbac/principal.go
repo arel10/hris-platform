@@ -2,13 +2,13 @@ package rbac
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"net/http"
+	"slices"
 	"strings"
-	"time"
 
 	"github.com/google/uuid"
-	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"hris/internal/audit"
@@ -61,8 +61,8 @@ func ScopeFrom(ctx context.Context) ResolvedScope {
 	return s
 }
 
-// Loader memuat principal lengkap (role + permission) dari database. Permission selalu dibaca segar sehingga
-// perubahan matriks oleh Super Admin berlaku segera pada request berikutnya.
+// Loader memuat principal lengkap (role + seluruh permission) dalam 1 round-trip SQL.
+// Dibaca segar tiap request agar perubahan matriks oleh Super Admin langsung berlaku.
 type Loader struct{ pool *pgxpool.Pool }
 
 func NewLoader(pool *pgxpool.Pool) *Loader { return &Loader{pool: pool} }
@@ -70,48 +70,42 @@ func NewLoader(pool *pgxpool.Pool) *Loader { return &Loader{pool: pool} }
 var ErrUserInactive = errors.New("user tidak aktif")
 
 func (l *Loader) Load(ctx context.Context, userID uuid.UUID, stage security.Stage) (*Principal, error) {
-	p := &Principal{UserID: userID, Stage: stage}
-	var status string
-	var lockedUntil *time.Time
-	err := l.pool.QueryRow(ctx, `SELECT u.email, u.full_name, u.status, u.locked_until, u.totp_enabled,
-			r.id, r.code, r.name, r.requires_2fa
-		FROM users u JOIN roles r ON r.id = u.role_id WHERE u.id = $1`, userID).
-		Scan(&p.Email, &p.FullName, &status, &lockedUntil, &p.TOTPEnabled, &p.RoleID, &p.RoleCode, &p.RoleName, &p.Requires2FA)
+	p := &Principal{UserID: userID, Stage: stage, Perms: map[string]Scope{}}
+	var (
+		status    string
+		permsJSON []byte
+	)
+	err := l.pool.QueryRow(ctx, `
+		SELECT u.email, u.full_name, u.status, u.totp_enabled,
+		       r.id, r.code, r.name, r.requires_2fa,
+		       CASE
+		           WHEN r.code = 'SUPER_ADMIN' THEN (
+		               SELECT COALESCE(jsonb_object_agg(pm.code, 'ALL'), '{}'::jsonb)
+		               FROM permissions pm
+		           )
+		           ELSE (
+		               SELECT COALESCE(jsonb_object_agg(pm.code, rp.access_scope), '{}'::jsonb)
+		               FROM role_permissions rp
+		               JOIN permissions pm ON pm.id = rp.permission_id
+		               WHERE rp.role_id = r.id AND rp.access_scope <> 'NONE'
+		           )
+		       END
+		FROM users u
+		JOIN roles r ON r.id = u.role_id
+		WHERE u.id = $1`, userID).
+		Scan(&p.Email, &p.FullName, &status, &p.TOTPEnabled, &p.RoleID, &p.RoleCode, &p.RoleName, &p.Requires2FA, &permsJSON)
 	if err != nil {
 		return nil, err
 	}
 	if status != "ACTIVE" {
 		return nil, ErrUserInactive
 	}
-	p.Perms = map[string]Scope{}
-	var q string
-	if p.RoleCode == "SUPER_ADMIN" {
-		// Super Admin selalu memiliki seluruh permission dengan scope ALL (termasuk permission baru di masa depan).
-		q = `SELECT code, 'ALL' FROM permissions`
-		rows, err := l.pool.Query(ctx, q)
-		if err != nil {
+	if len(permsJSON) > 0 {
+		if err := json.Unmarshal(permsJSON, &p.Perms); err != nil {
 			return nil, err
 		}
-		return p, collect(rows, p)
 	}
-	rows, err := l.pool.Query(ctx, `SELECT pm.code, rp.access_scope FROM role_permissions rp
-		JOIN permissions pm ON pm.id = rp.permission_id WHERE rp.role_id = $1 AND rp.access_scope <> 'NONE'`, p.RoleID)
-	if err != nil {
-		return nil, err
-	}
-	return p, collect(rows, p)
-}
-
-func collect(rows pgx.Rows, p *Principal) error {
-	defer rows.Close()
-	for rows.Next() {
-		var code, scope string
-		if err := rows.Scan(&code, &scope); err != nil {
-			return err
-		}
-		p.Perms[code] = Scope(scope)
-	}
-	return rows.Err()
+	return p, nil
 }
 
 // ---------- Middleware ----------
@@ -138,8 +132,8 @@ func tokenFrom(r *http.Request, cookie string) string {
 	return ""
 }
 
-// Authenticate memvalidasi JWT dari cookie dan hanya meloloskan stage yang diizinkan.
-// Stage pending_2fa memakai cookie terpisah (hris_pending) dan hanya valid untuk rute verifikasi.
+// Authenticate memvalidasi JWT dari cookie/header dan memastikan stage token + kebijakan 2FA terkini terpenuhi.
+// Stage pending_2fa memakai cookie terpisah (hris_pending) atau header X-Temp-Token.
 func (m *Middleware) Authenticate(allowed ...security.Stage) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -147,7 +141,6 @@ func (m *Middleware) Authenticate(allowed ...security.Stage) func(http.Handler) 
 			if len(allowed) == 1 && allowed[0] == security.StagePending2FA {
 				raw = tokenFrom(r, CookiePending)
 				if raw == "" {
-					// temp_token juga boleh dikirim di body (klien non-browser) — ditangani handler.
 					raw = r.Header.Get("X-Temp-Token")
 				}
 			} else {
@@ -162,13 +155,7 @@ func (m *Middleware) Authenticate(allowed ...security.Stage) func(http.Handler) 
 				httpx.Fail(w, r, httpx.ErrUnauthorized)
 				return
 			}
-			ok := false
-			for _, s := range allowed {
-				if claims.Stage == s {
-					ok = true
-				}
-			}
-			if !ok {
+			if !slices.Contains(allowed, claims.Stage) {
 				httpx.Fail(w, r, httpx.NewError(http.StatusUnauthorized, "TWO_FACTOR_REQUIRED",
 					"Verifikasi 2FA belum diselesaikan."))
 				return
@@ -182,6 +169,16 @@ func (m *Middleware) Authenticate(allowed ...security.Stage) func(http.Handler) 
 			if err != nil {
 				httpx.Fail(w, r, httpx.ErrUnauthorized)
 				return
+			}
+			// Penegakan 2FA real-time: bila role user baru saja mewajibkan 2FA (atau 2FA baru direset),
+			// token StageFull lama tidak boleh lagi menembus endpoint yang butuh sesi penuh.
+			if claims.Stage == security.StageFull && p.Requires2FA && !p.TOTPEnabled {
+				if !slices.Contains(allowed, security.StageSetup2FA) {
+					httpx.Fail(w, r, httpx.NewError(http.StatusUnauthorized, "TWO_FACTOR_REQUIRED",
+						"Verifikasi 2FA belum diselesaikan."))
+					return
+				}
+				p.Stage = security.StageSetup2FA
 			}
 			next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), principalKey, p)))
 		})

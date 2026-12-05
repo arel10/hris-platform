@@ -17,7 +17,11 @@ export async function proxy(req: NextRequest) {
     try {
       const res = await fetch(`${BACKEND_URL}/api/v1/auth/refresh`, {
         method: "POST",
-        headers: { Cookie: `hris_refresh=${refresh}`, "X-Forwarded-For": req.headers.get("x-forwarded-for") ?? "" },
+        headers: {
+          Cookie: `hris_refresh=${refresh}`,
+          "X-Forwarded-For": req.headers.get("x-forwarded-for") ?? "",
+          "User-Agent": req.headers.get("user-agent") ?? "",
+        },
         cache: "no-store",
       });
       const setCookies = res.headers.getSetCookie();

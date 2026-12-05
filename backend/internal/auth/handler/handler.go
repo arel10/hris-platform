@@ -1,23 +1,35 @@
-package auth
+package handler
 
 import (
 	"net/http"
 	"strings"
 
+	"hris/internal/auth/domain"
+	"hris/internal/auth/service"
 	"hris/internal/httpx"
 	"hris/internal/rbac"
 	"hris/internal/security"
 )
 
+// Handler menerjemahkan request HTTP menjadi pemanggilan Service auth dan mengelola cookie HttpOnly.
 type Handler struct {
-	svc          *Service
+	svc          *service.Service
 	mw           *rbac.Middleware
 	loginIPLimit *httpx.RateLimiter
 	emailLimit   *httpx.RateLimiter
+	cookieDomain string
+	cookieSecure bool
 }
 
-func NewHandler(svc *Service, mw *rbac.Middleware, loginIP, email *httpx.RateLimiter) *Handler {
-	return &Handler{svc: svc, mw: mw, loginIPLimit: loginIP, emailLimit: email}
+func New(svc *service.Service, mw *rbac.Middleware, loginIP, email *httpx.RateLimiter, cookieDomain string, cookieSecure bool) *Handler {
+	return &Handler{
+		svc:          svc,
+		mw:           mw,
+		loginIPLimit: loginIP,
+		emailLimit:   email,
+		cookieDomain: cookieDomain,
+		cookieSecure: cookieSecure,
+	}
 }
 
 // Register memasang rute /auth/* pada mux (prefix /api/v1 sudah ditangani pemanggil).
@@ -57,11 +69,12 @@ func (h *Handler) login(w http.ResponseWriter, r *http.Request) {
 		httpx.Fail(w, r, httpx.ErrTooMany)
 		return
 	}
-	res, err := h.svc.Login(r.Context(), w, in.Email, in.Password)
+	res, tokens, err := h.svc.Login(r.Context(), in.Email, in.Password)
 	if err != nil {
 		httpx.Fail(w, r, err)
 		return
 	}
+	h.applyTokens(w, tokens)
 	httpx.JSON(w, r, http.StatusOK, res)
 }
 
@@ -74,11 +87,12 @@ func (h *Handler) verify2FA(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	p := rbac.PrincipalFrom(r.Context())
-	res, err := h.svc.Verify2FA(r.Context(), w, p.UserID, in.Code)
+	res, tokens, err := h.svc.Verify2FA(r.Context(), p.UserID, in.Code)
 	if err != nil {
 		httpx.Fail(w, r, err)
 		return
 	}
+	h.applyTokens(w, tokens)
 	httpx.JSON(w, r, http.StatusOK, res)
 }
 
@@ -99,11 +113,12 @@ func (h *Handler) confirm2FA(w http.ResponseWriter, r *http.Request) {
 		httpx.Fail(w, r, httpx.Validation(httpx.Detail{Field: "code", Issue: "Kode wajib diisi"}))
 		return
 	}
-	codes, err := h.svc.Confirm2FA(r.Context(), w, rbac.PrincipalFrom(r.Context()), in.Code)
+	codes, tokens, err := h.svc.Confirm2FA(r.Context(), rbac.PrincipalFrom(r.Context()), in.Code)
 	if err != nil {
 		httpx.Fail(w, r, err)
 		return
 	}
+	h.applyTokens(w, tokens)
 	httpx.JSON(w, r, http.StatusOK, map[string]any{"recovery_codes": codes})
 }
 
@@ -121,11 +136,12 @@ func (h *Handler) activate(w http.ResponseWriter, r *http.Request) {
 		httpx.Fail(w, r, httpx.Validation(httpx.Detail{Field: "token", Issue: "Token wajib diisi"}))
 		return
 	}
-	res, err := h.svc.Activate(r.Context(), w, in.Token, in.NewPassword, in.AcceptPrivacy)
+	res, tokens, err := h.svc.Activate(r.Context(), in.Token, in.NewPassword, in.AcceptPrivacy)
 	if err != nil {
 		httpx.Fail(w, r, err)
 		return
 	}
+	h.applyTokens(w, tokens)
 	httpx.JSON(w, r, http.StatusOK, res)
 }
 
@@ -134,7 +150,8 @@ func (h *Handler) refresh(w http.ResponseWriter, r *http.Request) {
 	if c, err := r.Cookie(rbac.CookieRefresh); err == nil {
 		raw = c.Value
 	}
-	me, err := h.svc.Refresh(r.Context(), w, raw)
+	me, tokens, err := h.svc.Refresh(r.Context(), raw)
+	h.applyTokens(w, tokens)
 	if err != nil {
 		httpx.Fail(w, r, err)
 		return
@@ -147,12 +164,13 @@ func (h *Handler) logout(w http.ResponseWriter, r *http.Request) {
 	if c, err := r.Cookie(rbac.CookieRefresh); err == nil {
 		raw = c.Value
 	}
-	h.svc.Logout(r.Context(), w, raw)
+	tokens := h.svc.Logout(r.Context(), raw)
+	h.applyTokens(w, tokens)
 	httpx.JSON(w, r, http.StatusOK, map[string]any{"logged_out": true})
 }
 
 func (h *Handler) me(w http.ResponseWriter, r *http.Request) {
-	httpx.JSON(w, r, http.StatusOK, MeFromPrincipal(rbac.PrincipalFrom(r.Context())))
+	httpx.JSON(w, r, http.StatusOK, domain.MeFromPrincipal(rbac.PrincipalFrom(r.Context())))
 }
 
 func (h *Handler) changePassword(w http.ResponseWriter, r *http.Request) {
@@ -164,9 +182,11 @@ func (h *Handler) changePassword(w http.ResponseWriter, r *http.Request) {
 		httpx.Fail(w, r, err)
 		return
 	}
-	if err := h.svc.ChangePassword(r.Context(), w, rbac.PrincipalFrom(r.Context()), in.CurrentPassword, in.NewPassword); err != nil {
+	tokens, err := h.svc.ChangePassword(r.Context(), rbac.PrincipalFrom(r.Context()), in.CurrentPassword, in.NewPassword)
+	if err != nil {
 		httpx.Fail(w, r, err)
 		return
 	}
+	h.applyTokens(w, tokens)
 	httpx.JSON(w, r, http.StatusOK, map[string]any{"changed": true})
 }

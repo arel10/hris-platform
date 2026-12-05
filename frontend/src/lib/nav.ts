@@ -12,6 +12,8 @@ export interface NavItem {
 export const NAV_ITEMS: NavItem[] = [
   { href: "/dashboard", label: "Dashboard", group: "Umum" },
   { href: "/profile", label: "Profil & Keamanan", group: "Umum" },
+  { href: "/employees", label: "Karyawan", permission: "employee.read", group: "SDM" },
+  { href: "/organization", label: "Organisasi", permission: "org.manage", group: "SDM" },
   { href: "/admin/users", label: "Pengguna", permission: "system.manage", group: "Administrasi" },
   { href: "/admin/roles", label: "Role & Permission", permission: "system.manage", group: "Administrasi" },
   { href: "/admin/audit-logs", label: "Audit Log", permission: "audit.read", group: "Administrasi" },

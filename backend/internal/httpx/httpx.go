@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"io"
 	"log/slog"
 	"net"
 	"net/http"
@@ -100,12 +101,15 @@ func Fail(w http.ResponseWriter, r *http.Request, err error) {
 	write(w, r, ae.Status, envelope{Error: ae})
 }
 
-// DecodeJSON membaca body JSON (maks 1MB), menolak field tak dikenal.
+// DecodeJSON membaca body JSON (maks 1MB), menolak field tak dikenal dan payload trailing.
 func DecodeJSON(r *http.Request, dst any) error {
 	r.Body = http.MaxBytesReader(nil, r.Body, 1<<20)
 	dec := json.NewDecoder(r.Body)
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(dst); err != nil {
+		return Validation(Detail{Field: "body", Issue: "JSON tidak valid"})
+	}
+	if err := dec.Decode(&struct{}{}); err != io.EOF {
 		return Validation(Detail{Field: "body", Issue: "JSON tidak valid"})
 	}
 	return nil

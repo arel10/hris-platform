@@ -49,6 +49,7 @@ func run() error {
 	if err != nil {
 		return err
 	}
+	defer app.Close()
 	if err := app.Auth.BootstrapSuperAdmin(ctx); err != nil {
 		return err
 	}

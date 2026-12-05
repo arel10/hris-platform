@@ -3,6 +3,7 @@ import { requireMe } from "@/lib/server";
 import { visibleNav } from "@/lib/nav";
 import { LogoutButton } from "@/components/logout-button";
 import { NavLink } from "@/components/nav-link";
+import { BrandMark } from "@/components/auth-shell";
 
 export default async function AppLayout({ children }: { children: React.ReactNode }) {
   const me = await requireMe();
@@ -10,10 +11,10 @@ export default async function AppLayout({ children }: { children: React.ReactNod
   const groups = [...new Set(nav.map((n) => n.group))];
 
   return (
-    <div className="flex min-h-screen">
+    <div className="flex min-h-screen bg-zinc-50">
       <aside className="hidden w-60 shrink-0 flex-col border-r border-zinc-200 bg-white md:flex">
-        <Link href="/dashboard" className="flex items-center gap-2 px-5 py-4">
-          <span className="grid h-8 w-8 place-items-center rounded-lg bg-brand-600 text-sm font-bold text-white">H</span>
+        <Link href="/dashboard" className="flex items-center gap-2.5 px-5 py-4">
+          <BrandMark />
           <span className="font-semibold tracking-tight">HRIS Platform</span>
         </Link>
         <nav className="flex-1 space-y-5 overflow-y-auto px-3 py-2" aria-label="Navigasi utama">

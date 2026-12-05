@@ -90,13 +90,17 @@ func OriginCheck(allowed []string) Middleware {
 	}
 }
 
-// ---------- Rate limiter (in-memory, fixed window) ----------
+// ---------- Rate limiter (in-memory, fixed window, bounded memory) ----------
+
+const maxRateLimitEntries = 10_000
 
 type RateLimiter struct {
 	mu     sync.Mutex
 	limit  int
 	window time.Duration
 	hits   map[string]*bucket
+	stop   chan struct{}
+	once   sync.Once
 }
 
 type bucket struct {
@@ -105,20 +109,40 @@ type bucket struct {
 }
 
 func NewRateLimiter(limit int, window time.Duration) *RateLimiter {
-	rl := &RateLimiter{limit: limit, window: window, hits: map[string]*bucket{}}
+	rl := &RateLimiter{
+		limit:  limit,
+		window: window,
+		hits:   make(map[string]*bucket),
+		stop:   make(chan struct{}),
+	}
+	ticker := time.NewTicker(window)
 	go func() {
-		for range time.Tick(window) {
-			rl.mu.Lock()
-			now := time.Now()
-			for k, b := range rl.hits {
-				if now.After(b.reset) {
-					delete(rl.hits, k)
-				}
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ticker.C:
+				rl.mu.Lock()
+				rl.evictExpired(time.Now())
+				rl.mu.Unlock()
+			case <-rl.stop:
+				return
 			}
-			rl.mu.Unlock()
 		}
 	}()
 	return rl
+}
+
+// Stop menghentikan goroutine pembersihan agar tidak bocor saat shutdown atau test.
+func (rl *RateLimiter) Stop() {
+	rl.once.Do(func() { close(rl.stop) })
+}
+
+func (rl *RateLimiter) evictExpired(now time.Time) {
+	for k, b := range rl.hits {
+		if now.After(b.reset) {
+			delete(rl.hits, k)
+		}
+	}
 }
 
 // Allow mengembalikan false jika kunci melebihi batas pada window berjalan.
@@ -128,6 +152,13 @@ func (rl *RateLimiter) Allow(key string) bool {
 	now := time.Now()
 	b, ok := rl.hits[key]
 	if !ok || now.After(b.reset) {
+		if !ok && len(rl.hits) >= maxRateLimitEntries {
+			rl.evictExpired(now)
+			// Jika tetap penuh (serangan distribusi masif), fail-closed untuk mencegah OOM.
+			if len(rl.hits) >= maxRateLimitEntries {
+				return false
+			}
+		}
 		b = &bucket{reset: now.Add(rl.window)}
 		rl.hits[key] = b
 	}

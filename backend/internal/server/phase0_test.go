@@ -81,13 +81,11 @@ func TestPhase0DoD(t *testing.T) {
 	admin := newClient(t, ts.URL)
 
 	// 1. login pertama: wajib setup 2FA, belum boleh akses fitur
-	var login struct{ RequiresSetup bool }
 	res := admin.do("POST", "/auth/login", `{"email":"root@example.com","password":"RootPassw0rd!x"}`)
 	res.expect(t, 200)
 	if !res.bool("data.requires_2fa_setup") {
 		t.Fatal("harus meminta setup 2FA")
 	}
-	_ = login
 	admin.do("GET", "/system/roles", "").expect(t, 401)
 
 	// 2. setup + konfirmasi 2FA
@@ -187,9 +185,10 @@ func TestPhase0DoD(t *testing.T) {
 		}
 	}
 
-	// 7. reset 2FA (prioritas tinggi) + pemulihan via recovery code
+	// 7. reset 2FA (prioritas tinggi) -> token StageFull lama milik HR harus langsung ditolak!
 	admin.do("POST", "/system/users/"+hrUserID+"/reset-2fa", `{"reason":"x"}`).expect(t, 400)
 	admin.do("POST", "/system/users/"+hrUserID+"/reset-2fa", `{"reason":"Verifikasi KTP tatap muka"}`).expect(t, 200)
+	hr.do("GET", "/system/audit-logs", "").expect(t, 401)
 	res = admin.do("GET", "/system/audit-logs?action=2FA_RESET&severity=HIGH", "")
 	if len(res.list("data")) != 1 {
 		t.Fatal("audit 2FA_RESET tidak tercatat sebagai HIGH")

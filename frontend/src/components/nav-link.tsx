@@ -10,11 +10,17 @@ export function NavLink({ href, children }: { href: string; children: React.Reac
     <Link
       href={href}
       aria-current={active ? "page" : undefined}
-      className={`block whitespace-nowrap rounded-lg px-3 py-2 text-sm transition ${
-        active ? "bg-brand-50 font-medium text-brand-700" : "text-zinc-700 hover:bg-zinc-100"
+      className={`flex items-center gap-2.5 whitespace-nowrap rounded-lg px-3 py-2 text-sm transition-colors ${
+        active
+          ? "bg-ink font-medium text-white"
+          : "text-zinc-600 hover:bg-surface hover:text-ink"
       }`}
     >
-      {children}
+      <span
+        aria-hidden="true"
+        className={`h-1.5 w-1.5 shrink-0 rounded-full ${active ? "bg-mint" : "bg-transparent"}`}
+      />
+      <span>{children}</span>
     </Link>
   );
 }

@@ -2,7 +2,6 @@ package server
 
 import (
 	"net/http"
-	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
@@ -10,18 +9,37 @@ import (
 	"hris/internal/audit"
 	"hris/internal/auth"
 	"hris/internal/config"
+	"hris/internal/employee"
 	"hris/internal/httpx"
 	"hris/internal/mailer"
+	"hris/internal/org"
 	"hris/internal/rbac"
 	"hris/internal/security"
+	"hris/internal/storage"
 )
 
 type App struct {
 	Handler http.Handler
-	Auth    *auth.Service
+	Auth    *auth.Module
+	closeFn func()
+}
+
+// Close membersihkan resource latar belakang (rate limiter & goroutine email import) saat shutdown.
+func (a *App) Close() {
+	if a != nil && a.closeFn != nil {
+		a.closeFn()
+	}
+}
+
+type Options struct {
+	ObjectStore storage.ObjectStore
 }
 
 func New(cfg *config.Config, pool *pgxpool.Pool) (*App, error) {
+	return NewWithOptions(cfg, pool, Options{})
+}
+
+func NewWithOptions(cfg *config.Config, pool *pgxpool.Pool, opts Options) (*App, error) {
 	cipher, err := security.NewCipher(cfg.EncryptionKeys, cfg.EncryptionCurrent)
 	if err != nil {
 		return nil, err
@@ -29,19 +47,32 @@ func New(cfg *config.Config, pool *pgxpool.Pool) (*App, error) {
 	jwt := security.NewJWTManager(cfg.JWTSecret)
 	auditLog := audit.NewLogger()
 	loader := rbac.NewLoader(pool)
-	resolver := rbac.NewScopeResolver(nil) // diisi lookup employee pada Fase 1
+	resolver := rbac.NewScopeResolver(rbac.NewPGEmployeeLookup(pool))
 	mw := rbac.NewMiddleware(pool, jwt, loader, resolver, auditLog)
 	mail := mailer.New(cfg.SMTPAddr, cfg.MailFrom)
 
-	authSvc := auth.NewService(pool, cfg, jwt, cipher, auditLog, mail, loader)
-	authH := auth.NewHandler(authSvc, mw,
-		httpx.NewRateLimiter(30, time.Minute),    // per IP
-		httpx.NewRateLimiter(10, 15*time.Minute)) // per email
-	adminH := admin.NewHandler(pool, auditLog, authSvc, mw)
+	authMod := auth.New(pool, cfg, jwt, cipher, auditLog, mail, loader, mw)
+	adminMod := admin.New(pool, auditLog, authMod.Service, mw)
+	orgMod := org.New(pool, auditLog, mw)
+
+	store := opts.ObjectStore
+	if store == nil {
+		store = storage.Unavailable{}
+		if m, err := storage.NewMinIO(storage.Config{
+			Endpoint: cfg.S3Endpoint, PublicEndpoint: cfg.S3PublicEndpoint,
+			AccessKey: cfg.S3AccessKey, SecretKey: cfg.S3SecretKey,
+			UseSSL: cfg.S3UseSSL, PublicUseSSL: cfg.S3PublicUseSSL, Bucket: cfg.S3Bucket,
+		}); err == nil {
+			store = m
+		}
+	}
+	employeeMod := employee.New(pool, auditLog, cipher, store, authMod.Service, mw)
 
 	api := http.NewServeMux()
-	authH.Register(api)
-	adminH.Register(api)
+	authMod.Register(api)
+	adminMod.Register(api)
+	orgMod.Register(api)
+	employeeMod.Register(api)
 	api.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) {
 		if err := pool.Ping(r.Context()); err != nil {
 			httpx.Fail(w, r, httpx.NewError(http.StatusServiceUnavailable, "UNHEALTHY", "database tidak tersedia"))
@@ -60,5 +91,5 @@ func New(cfg *config.Config, pool *pgxpool.Pool) (*App, error) {
 		httpx.SecurityHeaders(),
 		httpx.OriginCheck(cfg.AllowedOrigins),
 	)
-	return &App{Handler: h, Auth: authSvc}, nil
+	return &App{Handler: h, Auth: authMod, closeFn: employeeMod.Close}, nil
 }

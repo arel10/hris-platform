@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"sync"
 	"unicode"
 
 	"golang.org/x/crypto/argon2"
@@ -19,6 +20,11 @@ const (
 	argonParallelism = 2
 	argonSaltLen     = 16
 	argonKeyLen      = 32
+
+	minArgonMemoryKiB = 1024
+	maxArgonMemoryKiB = 256 * 1024
+	maxArgonIter      = 10
+	maxArgonParallel  = 8
 )
 
 func HashPassword(password string) (string, error) {
@@ -39,28 +45,34 @@ func VerifyPassword(password, encoded string) bool {
 	}
 	var version, m, t int
 	var p uint8
-	if _, err := fmt.Sscanf(parts[2], "v=%d", &version); err != nil {
+	if _, err := fmt.Sscanf(parts[2], "v=%d", &version); err != nil || version != argon2.Version {
 		return false
 	}
 	if _, err := fmt.Sscanf(parts[3], "m=%d,t=%d,p=%d", &m, &t, &p); err != nil {
 		return false
 	}
+	if m < minArgonMemoryKiB || m > maxArgonMemoryKiB || t < 1 || t > maxArgonIter || p < 1 || p > maxArgonParallel {
+		return false
+	}
 	salt, err := base64.RawStdEncoding.DecodeString(parts[4])
-	if err != nil {
+	if err != nil || len(salt) < 8 {
 		return false
 	}
 	want, err := base64.RawStdEncoding.DecodeString(parts[5])
-	if err != nil {
+	if err != nil || len(want) < 16 {
 		return false
 	}
 	got := argon2.IDKey([]byte(password), salt, uint32(t), uint32(m), p, uint32(len(want)))
 	return subtle.ConstantTimeCompare(got, want) == 1
 }
 
-// dummyHash dipakai agar waktu respons login tidak membocorkan keberadaan email.
-var dummyHash, _ = HashPassword("dummy-password-for-timing")
+// dummyHash dihitung lazy agar tidak membebani waktu startup / test yang tidak memakai login.
+var getDummyHash = sync.OnceValue(func() string {
+	h, _ := HashPassword("dummy-password-for-timing")
+	return h
+})
 
-func BurnPasswordCheck(password string) { VerifyPassword(password, dummyHash) }
+func BurnPasswordCheck(password string) { VerifyPassword(password, getDummyHash()) }
 
 var ErrWeakPassword = errors.New("password minimal 10 karakter dan harus mengandung huruf besar, huruf kecil, serta angka atau simbol")
 

@@ -26,26 +26,16 @@ function refreshSession(): Promise<boolean> {
   return refreshing;
 }
 
-async function raw(path: string, init: RequestInit): Promise<Response> {
+async function raw(path: string, init: RequestInit, json = true): Promise<Response> {
+  const headers: Record<string, string> = json ? { "Content-Type": "application/json" } : {};
   return fetch(`/api/v1${path}`, {
     ...init,
     credentials: "same-origin",
-    headers: { "Content-Type": "application/json", ...(init.headers ?? {}) },
+    headers: { ...headers, ...(init.headers as Record<string, string> | undefined) },
   });
 }
 
-export async function api<T = unknown>(
-  path: string,
-  opts: { method?: string; body?: unknown } = {},
-): Promise<{ data: T; meta: Meta }> {
-  const init: RequestInit = {
-    method: opts.method ?? "GET",
-    body: opts.body === undefined ? undefined : JSON.stringify(opts.body),
-  };
-  let res = await raw(path, init);
-  if (res.status === 401 && !path.startsWith("/auth/")) {
-    if (await refreshSession()) res = await raw(path, init);
-  }
+async function handleJsonResponse<T>(path: string, res: Response): Promise<{ data: T; meta: Meta }> {
   const json = await res.json().catch(() => ({}));
   if (!res.ok) {
     const e = json?.error ?? {};
@@ -55,6 +45,61 @@ export async function api<T = unknown>(
     throw new ApiError(res.status, e.code ?? "ERROR", e.message ?? "Terjadi kesalahan.", e.details ?? []);
   }
   return { data: json.data as T, meta: json.meta ?? {} };
+}
+
+export async function api<T = unknown>(
+  path: string,
+  opts: { method?: string; body?: unknown; signal?: AbortSignal } = {},
+): Promise<{ data: T; meta: Meta }> {
+  const init: RequestInit = {
+    method: opts.method ?? "GET",
+    body: opts.body === undefined ? undefined : JSON.stringify(opts.body),
+    signal: opts.signal,
+  };
+  let res = await raw(path, init, true);
+  if (res.status === 401 && !path.startsWith("/auth/")) {
+    if (await refreshSession()) res = await raw(path, init, true);
+  }
+  return handleJsonResponse<T>(path, res);
+}
+
+/** Upload multipart/form-data dengan auto-refresh sesi 401. */
+export async function apiForm<T = unknown>(
+  path: string,
+  body: FormData,
+  opts: { method?: string } = {},
+): Promise<{ data: T; meta: Meta }> {
+  const init: RequestInit = { method: opts.method ?? "POST", body };
+  let res = await raw(path, init, false);
+  if (res.status === 401 && !path.startsWith("/auth/")) {
+    if (await refreshSession()) res = await raw(path, init, false);
+  }
+  return handleJsonResponse<T>(path, res);
+}
+
+/** Unduh file biner (Excel/PDF/template) melalui BFF dengan auto-refresh sesi 401. */
+export async function apiDownload(path: string, fallbackFilename: string): Promise<void> {
+  const init: RequestInit = { method: "GET" };
+  let res = await raw(path, init, false);
+  if (res.status === 401 && !path.startsWith("/auth/")) {
+    if (await refreshSession()) res = await raw(path, init, false);
+  }
+  if (!res.ok) {
+    await handleJsonResponse(path, res);
+    return;
+  }
+  const cd = res.headers.get("Content-Disposition") ?? "";
+  const match = /filename="?([^";]+)"?/i.exec(cd);
+  const filename = match?.[1] ?? fallbackFilename;
+  const blob = await res.blob();
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
 export async function logout() {

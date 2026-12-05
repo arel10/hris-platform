@@ -36,7 +36,7 @@ type JWTManager struct{ secret []byte }
 
 func NewJWTManager(secret []byte) *JWTManager { return &JWTManager{secret: secret} }
 
-func (m *JWTManager) Issue(userID uuid.UUID, stage Stage, ttl time.Duration) (string, time.Time, error) {
+func (m *JWTManager) Issue(userID uuid.UUID, stage Stage, ttl time.Duration) (string, error) {
 	now := time.Now()
 	exp := now.Add(ttl)
 	claims := Claims{Stage: stage, RegisteredClaims: jwt.RegisteredClaims{
@@ -47,8 +47,7 @@ func (m *JWTManager) Issue(userID uuid.UUID, stage Stage, ttl time.Duration) (st
 		ExpiresAt: jwt.NewNumericDate(exp),
 		Issuer:    "hris-api",
 	}}
-	s, err := jwt.NewWithClaims(jwt.SigningMethodHS256, claims).SignedString(m.secret)
-	return s, exp, err
+	return jwt.NewWithClaims(jwt.SigningMethodHS256, claims).SignedString(m.secret)
 }
 
 func (m *JWTManager) Parse(token string) (*Claims, error) {

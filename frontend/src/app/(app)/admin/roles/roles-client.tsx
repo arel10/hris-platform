@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { api, ApiError, type Scope } from "@/lib/api";
 import { FormError } from "@/components/auth-shell";
+import { Modal } from "@/components/modal";
 
 interface Perm { code: string; module: string; description: string }
 interface Role {
@@ -18,6 +19,7 @@ export function RolesClient() {
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [draft, setDraft] = useState<Role | null>(null);
   const [creating, setCreating] = useState(false);
+  const [confirmDelete, setConfirmDelete] = useState(false);
   const [newCode, setNewCode] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [saved, setSaved] = useState(false);
@@ -80,10 +82,11 @@ export function RolesClient() {
   }
 
   async function remove() {
-    if (!draft || !confirm(`Hapus role ${draft.name}?`)) return;
+    if (!draft) return;
     setBusy(true); setError(null);
     try {
       await api(`/system/roles/${draft.id}`, { method: "DELETE" });
+      setConfirmDelete(false);
       setSelectedId(null);
       await load(roles.find((r) => r.id !== draft.id)?.id);
     } catch (e) { setError(e instanceof ApiError ? e.message : "Gagal menghapus."); }
@@ -170,13 +173,31 @@ export function RolesClient() {
             {!readonly && (
               <div className="sticky bottom-0 mt-5 flex items-center gap-3 border-t border-zinc-200 bg-white pt-4">
                 <button className="btn-primary" onClick={save} disabled={busy}>{busy ? "Menyimpan…" : "Simpan perubahan"}</button>
-                {!draft.is_system && draft.user_count === 0 && <button className="btn-danger" onClick={remove} disabled={busy}>Hapus role</button>}
+                {!draft.is_system && draft.user_count === 0 && (
+                  <button className="btn-danger" onClick={() => setConfirmDelete(true)} disabled={busy}>Hapus role</button>
+                )}
                 {saved && <span className="text-sm text-emerald-700">Tersimpan.</span>}
               </div>
             )}
           </section>
         )}
       </div>
+
+      <Modal
+        open={confirmDelete && !!draft}
+        title="Hapus Role"
+        description={draft ? `Role ${draft.name} (${draft.code}) akan dihapus permanen. Aksi ini dicatat di audit log.` : undefined}
+        onClose={() => !busy && setConfirmDelete(false)}
+      >
+        <div className="flex justify-end gap-2">
+          <button type="button" className="btn-secondary" disabled={busy} onClick={() => setConfirmDelete(false)}>
+            Batal
+          </button>
+          <button type="button" className="btn-danger" disabled={busy} onClick={remove}>
+            {busy ? "Menghapus…" : "Hapus role"}
+          </button>
+        </div>
+      </Modal>
     </div>
   );
 }

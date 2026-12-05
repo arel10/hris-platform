@@ -34,12 +34,23 @@ type Config struct {
 
 	PrivacyNoticeVersion string
 	TOTPIssuer           string
+
+	// Object storage (MinIO / S3-compatible). Endpoint kosong = fitur dokumen dinonaktifkan.
+	S3Endpoint       string
+	S3PublicEndpoint string
+	S3AccessKey      string
+	S3SecretKey      string
+	S3UseSSL         bool
+	S3PublicUseSSL   bool
+	S3Bucket         string
 }
 
 // Load membaca konfigurasi dari environment (setelah memuat file .env jika ada).
 func Load() (*Config, error) {
 	for _, p := range []string{".env", "../.env"} {
-		loadDotEnv(p)
+		if err := loadDotEnv(p); err != nil {
+			return nil, fmt.Errorf("membaca %s: %w", p, err)
+		}
 	}
 	c := &Config{
 		Env:                  get("APP_ENV", "development"),
@@ -54,7 +65,14 @@ func Load() (*Config, error) {
 		BootstrapName:        get("BOOTSTRAP_ADMIN_NAME", "Super Admin"),
 		PrivacyNoticeVersion: get("PRIVACY_NOTICE_VERSION", "2026-01"),
 		TOTPIssuer:           get("TOTP_ISSUER", "HRIS"),
+		S3Endpoint:           get("S3_ENDPOINT", "localhost:9000"),
+		S3PublicEndpoint:     get("S3_PUBLIC_ENDPOINT", ""),
+		S3AccessKey:          get("S3_ACCESS_KEY", get("MINIO_ROOT_USER", "")),
+		S3SecretKey:          get("S3_SECRET_KEY", get("MINIO_ROOT_PASSWORD", "")),
+		S3Bucket:             get("S3_BUCKET_DOCUMENTS", "hris-documents"),
 	}
+	c.S3UseSSL, _ = strconv.ParseBool(get("S3_USE_SSL", "false"))
+	c.S3PublicUseSSL, _ = strconv.ParseBool(get("S3_PUBLIC_USE_SSL", get("S3_USE_SSL", "false")))
 	c.CookieSecure, _ = strconv.ParseBool(get("COOKIE_SECURE", "false"))
 	for _, o := range strings.Split(get("ALLOWED_ORIGINS", c.FrontendURL), ",") {
 		if o = strings.TrimRight(strings.TrimSpace(o), "/"); o != "" {
@@ -105,10 +123,13 @@ func get(k, def string) string {
 	return def
 }
 
-func loadDotEnv(path string) {
+func loadDotEnv(path string) error {
 	f, err := os.Open(path)
 	if err != nil {
-		return
+		if os.IsNotExist(err) {
+			return nil
+		}
+		return err
 	}
 	defer f.Close()
 	sc := bufio.NewScanner(f)
@@ -124,7 +145,8 @@ func loadDotEnv(path string) {
 		k = strings.TrimSpace(k)
 		v = strings.Trim(strings.TrimSpace(v), `"'`)
 		if _, exists := os.LookupEnv(k); !exists {
-			os.Setenv(k, v)
+			_ = os.Setenv(k, v)
 		}
 	}
+	return sc.Err()
 }

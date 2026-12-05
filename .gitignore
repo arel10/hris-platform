@@ -33,6 +33,7 @@ go.work.sum
 
 # ---- Data lokal & scratch ----
 .scratch-pg/
+.taste-skill/
 pgdata/
 miniodata/
 *.sql.gz

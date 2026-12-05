@@ -14,8 +14,6 @@ type permSeed struct {
 	Code, Module, Desc, Grants string
 }
 
-var roleColumns = []string{"SUPER_ADMIN", "HR", "MANAGER", "EMPLOYEE", "FINANCE", "DIRECTOR"}
-
 var permissionSeeds = []permSeed{
 	{"employee.read", "employee", "Melihat data karyawan", "AADSLA"},
 	{"employee.create", "employee", "Menambah karyawan", "AA----"},
@@ -95,13 +93,17 @@ func Seed(ctx context.Context, pool *pgxpool.Pool) error {
 	}
 	defer tx.Rollback(ctx)
 
+	permBatch := &pgx.Batch{}
 	for _, p := range permissionSeeds {
-		if _, err := tx.Exec(ctx, `INSERT INTO permissions (code, module, description) VALUES ($1,$2,$3)
+		permBatch.Queue(`INSERT INTO permissions (code, module, description) VALUES ($1,$2,$3)
 			ON CONFLICT (code) DO UPDATE SET module = EXCLUDED.module, description = EXCLUDED.description`,
-			p.Code, p.Module, p.Desc); err != nil {
-			return err
-		}
+			p.Code, p.Module, p.Desc)
 	}
+	if err := execBatch(ctx, tx, permBatch); err != nil {
+		return err
+	}
+
+	grantBatch := &pgx.Batch{}
 	for i, r := range roleSeeds {
 		var roleID string
 		err := tx.QueryRow(ctx, `INSERT INTO roles (code, name, requires_2fa, is_system) VALUES ($1,$2,$3,true)
@@ -117,20 +119,33 @@ func Seed(ctx context.Context, pool *pgxpool.Pool) error {
 			if letter == '-' {
 				continue
 			}
-			scope := letterScope[letter]
-			if _, err := tx.Exec(ctx, `INSERT INTO role_permissions (role_id, permission_id, access_scope)
+			grantBatch.Queue(`INSERT INTO role_permissions (role_id, permission_id, access_scope)
 				SELECT $1, id, $2 FROM permissions WHERE code = $3 ON CONFLICT DO NOTHING`,
-				roleID, string(scope), p.Code); err != nil {
-				return err
-			}
+				roleID, string(letterScope[letter]), p.Code)
+		}
+	}
+	if grantBatch.Len() > 0 {
+		if err := execBatch(ctx, tx, grantBatch); err != nil {
+			return err
 		}
 	}
 	return tx.Commit(ctx)
 }
 
+func execBatch(ctx context.Context, tx pgx.Tx, b *pgx.Batch) error {
+	br := tx.SendBatch(ctx, b)
+	for range b.Len() {
+		if _, err := br.Exec(); err != nil {
+			_ = br.Close()
+			return err
+		}
+	}
+	return br.Close()
+}
+
 func init() {
 	for _, p := range permissionSeeds {
-		if len(p.Grants) != len(roleColumns) || strings.ContainsAny(p.Code, " ") {
+		if len(p.Grants) != len(roleSeeds) || strings.ContainsAny(p.Code, " ") {
 			panic("seed permission salah format: " + p.Code)
 		}
 	}

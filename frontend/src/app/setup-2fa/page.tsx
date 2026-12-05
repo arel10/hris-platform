@@ -64,7 +64,7 @@ export default function Setup2FAPage() {
   }
 
   return (
-    <AuthShell title="Aktifkan 2FA" subtitle="Role Anda mewajibkan verifikasi dua langkah. Pindai QR dengan Google Authenticator, Authy, atau 1Password.">
+    <AuthShell title="Aktifkan 2FA" subtitle="Pindai QR code berikut menggunakan Google Authenticator, Authy, atau 1Password, lalu masukkan kode 6 digit untuk mengonfirmasi.">
       <div className="flex flex-col items-center gap-3">
         {qr ? <img src={qr} alt="QR code TOTP" width={192} height={192} className="rounded-lg border border-zinc-200" />
             : <div className="h-48 w-48 animate-pulse rounded-lg bg-zinc-100" />}
