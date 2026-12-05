@@ -165,9 +165,8 @@ export function AppShell({
     <div className="min-h-screen bg-canvas lg:flex">
       {/* ------------------------------- sidebar ------------------------------- */}
       <aside
-        className={`sticky top-0 z-40 hidden h-screen shrink-0 flex-col border-r border-line bg-surface transition-[width] duration-200 lg:flex ${
-          collapsed ? "w-[78px]" : "w-[260px]"
-        }`}
+        className={`sticky top-0 z-40 hidden h-screen shrink-0 flex-col border-r border-line bg-surface transition-[width] duration-200 lg:flex ${collapsed ? "w-[78px]" : "w-[260px]"
+          }`}
       >
         <div className={`flex h-16 shrink-0 items-center border-b border-line ${collapsed ? "justify-center px-2" : "px-5"}`}>
           <Link href="/dashboard" className="flex min-w-0 items-center gap-3" title="Ranah">
@@ -199,13 +198,11 @@ export function AppShell({
                         href={item.href}
                         title={collapsed ? item.label : undefined}
                         aria-current={active ? "page" : undefined}
-                        className={`group flex items-center rounded-xl text-[13.5px] font-medium transition-all duration-150 ${
-                          collapsed ? "justify-center px-2 py-2.5" : "gap-3 px-3 py-2.5"
-                        } ${
-                          active
+                        className={`group flex items-center rounded-xl text-[13.5px] font-medium transition-all duration-150 ${collapsed ? "justify-center px-2 py-2.5" : "gap-3 px-3 py-2.5"
+                          } ${active
                             ? "bg-ink text-white shadow-xs"
                             : "text-muted hover:bg-subtle hover:text-ink"
-                        }`}
+                          }`}
                       >
                         <NavIcon
                           name={item.icon}
@@ -227,9 +224,8 @@ export function AppShell({
           <button
             type="button"
             onClick={toggleCollapsed}
-            className={`flex w-full items-center rounded-xl px-3 py-2 text-xs font-medium text-muted transition-colors hover:bg-subtle hover:text-ink ${
-              collapsed ? "justify-center" : "gap-2.5"
-            }`}
+            className={`flex w-full items-center rounded-xl px-3 py-2 text-xs font-medium text-muted transition-colors hover:bg-subtle hover:text-ink ${collapsed ? "justify-center" : "gap-2.5"
+              }`}
             title={collapsed ? "Perluas menu" : "Ciutkan menu"}
             aria-label={collapsed ? "Perluas menu samping" : "Ciutkan menu samping"}
           >
@@ -399,9 +395,8 @@ export function AppShell({
                             href={item.href}
                             onClick={() => setMobileOpen(false)}
                             aria-current={active ? "page" : undefined}
-                            className={`flex items-center gap-3 rounded-xl px-3 py-2.5 text-sm font-medium transition-colors ${
-                              active ? "bg-ink text-white" : "text-muted hover:bg-subtle hover:text-ink"
-                            }`}
+                            className={`flex items-center gap-3 rounded-xl px-3 py-2.5 text-sm font-medium transition-colors ${active ? "bg-ink text-white" : "text-muted hover:bg-subtle hover:text-ink"
+                              }`}
                           >
                             <NavIcon name={item.icon} size={18} className={active ? "text-emerald-400" : "text-faint"} />
                             <span>{item.label}</span>
@@ -437,9 +432,8 @@ export function AppShell({
                 <Link
                   href={item.href}
                   aria-current={active ? "page" : undefined}
-                  className={`flex min-h-14 flex-col items-center justify-center gap-1 px-1 text-[10.5px] font-medium transition-colors ${
-                    active ? "text-ink font-semibold" : "text-muted"
-                  }`}
+                  className={`flex min-h-14 flex-col items-center justify-center gap-1 px-1 text-[10.5px] font-medium transition-colors ${active ? "text-ink font-semibold" : "text-muted"
+                    }`}
                 >
                   <NavIcon name={item.icon} size={19} className={active ? "text-accent" : ""} />
                   <span className="max-w-full truncate">{item.label}</span>

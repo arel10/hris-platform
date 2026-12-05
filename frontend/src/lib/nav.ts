@@ -15,6 +15,8 @@ export interface NavItem {
 // Rute modul Fase 1+ ditambahkan di sini; menu otomatis tersaring sesuai permission & scope pengguna.
 export const NAV_ITEMS: NavItem[] = [
   { href: "/dashboard", label: "Beranda", group: "Utama", icon: "dashboard" },
+  { href: "/employees", label: "Karyawan", permission: "employee.read", group: "Manajemen SDM", icon: "users" },
+  { href: "/organization", label: "Organisasi", permission: "org.read", group: "Manajemen SDM", icon: "building" },
   {
     href: "/attendance",
     label: "Absensi",
@@ -43,8 +45,6 @@ export const NAV_ITEMS: NavItem[] = [
     group: "Kehadiran",
     icon: "calendar",
   },
-  { href: "/employees", label: "Karyawan", permission: "employee.read", group: "Manajemen SDM", icon: "users" },
-  { href: "/organization", label: "Organisasi", permission: "org.read", group: "Manajemen SDM", icon: "building" },
   { href: "/admin/users", label: "Pengguna", permission: "system.manage", group: "Administrasi", icon: "key" },
   { href: "/admin/roles", label: "Role & Akses", permission: "system.manage", group: "Administrasi", icon: "shield" },
   { href: "/admin/audit-logs", label: "Audit Log", permission: "audit.read", group: "Administrasi", icon: "scroll" },

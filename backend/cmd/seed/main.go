@@ -24,21 +24,25 @@ const devFallbackPassword = "Password_123"
 
 func main() {
 	allowNonDev := flag.Bool("allow-non-dev", false, "izinkan menjalankan seeder di luar APP_ENV=development/local")
+	resetDB := flag.Bool("reset", false, "hapus seluruh schema public dan isi ulang dari awal (khusus development/local)")
 	flag.Parse()
 	slog.SetDefault(slog.New(slog.NewTextHandler(os.Stdout, nil)))
-	if err := run(*allowNonDev); err != nil {
+	if err := run(*allowNonDev, *resetDB); err != nil {
 		slog.Error("seeder gagal", "err", err)
 		os.Exit(1)
 	}
 }
 
-func run(allowNonDev bool) error {
+func run(allowNonDev, resetDB bool) error {
 	cfg, err := config.Load()
 	if err != nil {
 		return err
 	}
 	if cfg.Env != "development" && cfg.Env != "local" && !allowNonDev {
 		return fmt.Errorf("seeder ditolak pada APP_ENV=%s (hanya untuk development/local; gunakan --allow-non-dev jika benar-benar disengaja)", cfg.Env)
+	}
+	if resetDB && cfg.Env != "development" && cfg.Env != "local" {
+		return fmt.Errorf("--reset hanya diizinkan pada APP_ENV=development/local (saat ini: %s)", cfg.Env)
 	}
 	seedPass := os.Getenv("SEED_PASSWORD")
 	if seedPass == "" {
@@ -59,6 +63,13 @@ func run(allowNonDev bool) error {
 	}
 	defer pool.Close()
 
+	if resetDB {
+		slog.Info("mereset schema public database lokal...")
+		if _, err := pool.Exec(ctx, `DROP SCHEMA public CASCADE; CREATE SCHEMA public;`); err != nil {
+			return fmt.Errorf("reset schema: %w", err)
+		}
+	}
+
 	if err := store.Migrate(ctx, pool, migrations.FS); err != nil {
 		return fmt.Errorf("migrate: %w", err)
 	}
@@ -73,6 +84,25 @@ func run(allowNonDev bool) error {
 	passwordHash, err := security.HashPassword(seedPass)
 	if err != nil {
 		return fmt.Errorf("hash password: %w", err)
+	}
+
+	// Super Admin menggunakan BOOTSTRAP_ADMIN_* dari .env bila dikonfigurasi, terpisah dari akun karyawan demo.
+	adminEmail := cfg.BootstrapEmail
+	adminName := cfg.BootstrapName
+	adminHash := passwordHash
+	usingEnvAdmin := false
+	if adminEmail != "" && cfg.BootstrapPassword != "" {
+		if adminName == "" {
+			adminName = "Super Admin"
+		}
+		adminHash, err = security.HashPassword(cfg.BootstrapPassword)
+		if err != nil {
+			return fmt.Errorf("hash bootstrap admin password: %w", err)
+		}
+		usingEnvAdmin = true
+	} else {
+		adminEmail = "admin@ranah.id"
+		adminName = "Administrator Ranah"
 	}
 
 	// 1. Ambil map role_code -> role_id
@@ -132,8 +162,8 @@ func run(allowNonDev bool) error {
 
 	seeds := []userEmpSeed{
 		{
-			Email:    "admin@ranah.id",
-			FullName: "Administrator Ranah",
+			Email:    adminEmail,
+			FullName: adminName,
 			RoleCode: "SUPER_ADMIN",
 		},
 		{
@@ -275,6 +305,8 @@ func run(allowNonDev bool) error {
 	}
 
 	empIDByCode := map[string]uuid.UUID{}
+	userIDByEmail := map[string]uuid.UUID{}
+	empOfficeByCode := map[string]string{}
 
 	// Pass 1: Insert users & employees
 	for _, s := range seeds {
@@ -282,10 +314,15 @@ func run(allowNonDev bool) error {
 		if !ok {
 			return fmt.Errorf("role %s tidak ditemukan", s.RoleCode)
 		}
-		userID, err := upsertUser(ctx, pool, roleID, s.Email, s.FullName, passwordHash)
+		hash := passwordHash
+		if s.RoleCode == "SUPER_ADMIN" {
+			hash = adminHash
+		}
+		userID, err := upsertUser(ctx, pool, roleID, s.Email, s.FullName, hash)
 		if err != nil {
 			return fmt.Errorf("seed user %s: %w", s.Email, err)
 		}
+		userIDByEmail[s.Email] = userID
 		if s.EmpCode == "" {
 			continue
 		}
@@ -294,6 +331,7 @@ func run(allowNonDev bool) error {
 			return fmt.Errorf("seed employee %s: %w", s.EmpCode, err)
 		}
 		empIDByCode[s.EmpCode] = empID
+		empOfficeByCode[s.EmpCode] = s.OfficeCode
 	}
 
 	// Pass 2: Insert initial employment + bank/tax profiles
@@ -331,9 +369,13 @@ func run(allowNonDev bool) error {
 		return fmt.Errorf("sync employee_code_seq: %w", err)
 	}
 
-	// 7. Seed hari libur nasional dasar (idempoten, Fase 2)
+	// 7. Seed hari libur nasional dasar & riwayat operasional ~30 hari ke belakang (idempoten)
 	if err := seedHolidays(ctx, pool); err != nil {
 		return fmt.Errorf("seed holidays: %w", err)
+	}
+	histStats, err := seedOperationalHistory(ctx, pool, adminEmail, userIDByEmail, empIDByCode, empOfficeByCode, officeIDs)
+	if err != nil {
+		return fmt.Errorf("seed operational history: %w", err)
 	}
 
 	fmt.Println("")
@@ -342,7 +384,12 @@ func run(allowNonDev bool) error {
 	fmt.Printf("Jabatan    : %d\n", len(posIDs))
 	fmt.Printf("Kantor     : %d\n", len(officeIDs))
 	fmt.Printf("Pengguna   : %d (Karyawan: %d)\n", len(seeds), len(empIDByCode))
-	fmt.Println("Password default: sesuai SEED_PASSWORD (atau dev fallback bila development).")
+	fmt.Printf("Riwayat 30h: %d absensi, %d koreksi, %d lembur (SPL), %d audit log\n",
+		histStats.attendanceCount, histStats.correctionCount, histStats.overtimeCount, histStats.auditCount)
+	if usingEnvAdmin {
+		fmt.Println("Super Admin: menggunakan BOOTSTRAP_ADMIN_EMAIL & BOOTSTRAP_ADMIN_PASSWORD dari .env.")
+	}
+	fmt.Println("Password karyawan demo: sesuai SEED_PASSWORD (atau dev fallback bila development).")
 	fmt.Println("")
 	fmt.Println("Daftar akun siap login:")
 	for _, s := range seeds {

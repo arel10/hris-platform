@@ -8,13 +8,13 @@ import (
 	"strings"
 	"time"
 
-	"github.com/go-pdf/fpdf"
 	"github.com/google/uuid"
 	"github.com/xuri/excelize/v2"
 
 	"hris/internal/audit"
 	"hris/internal/employee/domain"
 	"hris/internal/httpx"
+	"hris/internal/pdfdoc"
 	"hris/internal/rbac"
 )
 
@@ -108,7 +108,7 @@ func (s *Service) Export(ctx context.Context, actor uuid.UUID, scope rbac.Resolv
 	var file ExportFile
 	switch format {
 	case "pdf":
-		data, err := buildPDF(items, cols)
+		data, err := buildPDF(items, scope.Type == rbac.ScopeLimited)
 		if err != nil {
 			return nil, err
 		}
@@ -163,47 +163,148 @@ func buildXLSX(items []domain.ListItem, cols []exportColumn) ([]byte, error) {
 	return buf.Bytes(), nil
 }
 
-func buildPDF(items []domain.ListItem, cols []exportColumn) ([]byte, error) {
-	pdf := fpdf.New("L", "mm", "A4", "")
-	pdf.SetMargins(10, 12, 10)
-	pdf.SetAutoPageBreak(true, 12)
-	tr := pdf.UnicodeTranslatorFromDescriptor("")
-	pdf.AddPage()
-	pdf.SetFont("Helvetica", "B", 13)
-	pdf.CellFormat(0, 8, tr("Daftar Karyawan"), "", 1, "L", false, 0, "")
-	pdf.SetFont("Helvetica", "", 8)
-	pdf.CellFormat(0, 5, tr(fmt.Sprintf("Dicetak %s - %d karyawan", time.Now().Format("02 Jan 2006 15:04"), len(items))), "", 1, "L", false, 0, "")
-	pdf.Ln(2)
+func empStatusLabel(st string) (string, pdfdoc.Tone) {
+	switch st {
+	case "ACTIVE":
+		return "Aktif", pdfdoc.ToneSuccess
+	case "PROBATION":
+		return "Percobaan", pdfdoc.ToneWarning
+	case "ON_LEAVE":
+		return "Cuti Panjang", pdfdoc.ToneInfo
+	case "RESIGNED":
+		return "Resign", pdfdoc.ToneNeutral
+	case "TERMINATED":
+		return "Berhenti", pdfdoc.ToneDanger
+	case "RETIRED":
+		return "Pensiun", pdfdoc.ToneNeutral
+	default:
+		return st, pdfdoc.ToneNeutral
+	}
+}
 
-	pageW, _ := pdf.GetPageSize()
-	width := (pageW - 20) / float64(len(cols))
-	header := func() {
-		pdf.SetFont("Helvetica", "B", 8)
-		pdf.SetFillColor(235, 235, 235)
-		for _, c := range cols {
-			pdf.CellFormat(width, 7, tr(c.header), "1", 0, "L", true, 0, "")
+func empTypeLabel(t string) string {
+	switch t {
+	case "PERMANENT":
+		return "Tetap"
+	case "PKWT":
+		return "PKWT"
+	default:
+		if t == "" {
+			return "-"
 		}
-		pdf.Ln(-1)
-		pdf.SetFont("Helvetica", "", 7.5)
+		return t
 	}
-	header()
+}
+
+func buildPDF(items []domain.ListItem, limited bool) ([]byte, error) {
+	activeCnt, probLeaveCnt, permCnt, pkwtCnt := 0, 0, 0, 0
 	for _, it := range items {
-		if pdf.GetY() > 190 {
-			pdf.AddPage()
-			header()
+		switch it.EmploymentStatus {
+		case "ACTIVE":
+			activeCnt++
+		case "PROBATION", "ON_LEAVE":
+			probLeaveCnt++
 		}
-		for _, c := range cols {
-			v := c.value(it)
-			if r := []rune(v); len(r) > 28 {
-				v = string(r[:27]) + "..."
+		switch deref(it.EmploymentType) {
+		case "PERMANENT":
+			permCnt++
+		case "PKWT":
+			pkwtCnt++
+		}
+	}
+
+	cols := []pdfdoc.Column{
+		{Header: "Kode", Weight: 0.95, Align: "L"},
+		{Header: "Nama Karyawan", Weight: 1.9, Align: "L"},
+	}
+	if !limited {
+		cols = append(cols,
+			pdfdoc.Column{Header: "Email Kantor", Weight: 1.8, Align: "L"},
+			pdfdoc.Column{Header: "Telepon", Weight: 1.15, Align: "L"},
+		)
+	}
+	cols = append(cols,
+		pdfdoc.Column{Header: "Departemen", Weight: 1.45, Align: "L"},
+		pdfdoc.Column{Header: "Jabatan", Weight: 1.5, Align: "L"},
+		pdfdoc.Column{Header: "Lokasi Kantor", Weight: 1.45, Align: "L"},
+	)
+	if !limited {
+		cols = append(cols, pdfdoc.Column{Header: "Atasan", Weight: 1.3, Align: "L"})
+	}
+	cols = append(cols,
+		pdfdoc.Column{Header: "Tipe", Weight: 0.75, Align: "C"},
+		pdfdoc.Column{Header: "Status", Weight: 1.0, Align: "C"},
+		pdfdoc.Column{Header: "Bergabung", Weight: 0.95, Align: "R"},
+	)
+
+	rows := make([][]pdfdoc.Cell, 0, len(items))
+	for _, it := range items {
+		stText, stTone := empStatusLabel(it.EmploymentStatus)
+		row := []pdfdoc.Cell{
+			{Text: it.EmployeeCode, Bold: true},
+			{Text: it.FullName, Bold: true},
+		}
+		if !limited {
+			phone := it.PhoneNumber
+			if phone == "" {
+				phone = "-"
 			}
-			pdf.CellFormat(width, 6, tr(v), "1", 0, "L", false, 0, "")
+			row = append(row,
+				pdfdoc.Cell{Text: it.Email},
+				pdfdoc.Cell{Text: phone},
+			)
 		}
-		pdf.Ln(-1)
+		dept, pos, off := deref(it.DepartmentName), deref(it.PositionTitle), deref(it.OfficeLocationName)
+		if dept == "" {
+			dept = "-"
+		}
+		if pos == "" {
+			pos = "-"
+		}
+		if off == "" {
+			off = "-"
+		}
+		row = append(row,
+			pdfdoc.Cell{Text: dept},
+			pdfdoc.Cell{Text: pos},
+			pdfdoc.Cell{Text: off},
+		)
+		if !limited {
+			mgr := deref(it.ManagerName)
+			if mgr == "" {
+				mgr = "-"
+			}
+			row = append(row, pdfdoc.Cell{Text: mgr})
+		}
+		row = append(row,
+			pdfdoc.Cell{Text: empTypeLabel(deref(it.EmploymentType))},
+			pdfdoc.Cell{Text: stText, Tone: stTone, Badge: true},
+			pdfdoc.Cell{Text: it.JoinDate},
+		)
+		rows = append(rows, row)
 	}
-	var buf bytes.Buffer
-	if err := pdf.Output(&buf); err != nil {
-		return nil, err
+
+	sub := "Daftar resmi profil kepegawaian aktif sesuai filter dan cakupan akses pengguna."
+	metaRight := fmt.Sprintf("Total: %d karyawan", len(items))
+	if limited {
+		sub = "Mode akses terbatas (kolom kontak pribadi disembunyikan sesuai kebijakan privasi UU PDP)."
+		metaRight = fmt.Sprintf("Akses Terbatas  |  %d karyawan", len(items))
 	}
-	return buf.Bytes(), nil
+
+	return pdfdoc.RenderLandscape(pdfdoc.Report{
+		Category:  "DIREKTORI KARYAWAN",
+		Title:     "Daftar Data Karyawan",
+		Subtitle:  sub,
+		MetaRight: metaRight,
+		KPIs: []pdfdoc.KPI{
+			{Label: "Total Karyawan", Value: fmt.Sprintf("%d", len(items)), Hint: "Data sesuai filter aktif", Tone: pdfdoc.ToneNeutral},
+			{Label: "Status Aktif", Value: fmt.Sprintf("%d", activeCnt), Hint: "Karyawan aktif bekerja", Tone: pdfdoc.ToneSuccess},
+			{Label: "Percobaan / Cuti", Value: fmt.Sprintf("%d", probLeaveCnt), Hint: "Masa percobaan & cuti panjang", Tone: pdfdoc.ToneWarning},
+			{Label: "Tetap / PKWT", Value: fmt.Sprintf("%d / %d", permCnt, pkwtCnt), Hint: "Komposisi tipe kontrak", Tone: pdfdoc.ToneInfo},
+		},
+		Columns:   cols,
+		Rows:      rows,
+		EmptyText: "Belum ada data karyawan yang cocok dengan filter.",
+		PrintedAt: time.Now(),
+	})
 }

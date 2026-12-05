@@ -8,13 +8,13 @@ import (
 	"strings"
 	"time"
 
-	"github.com/go-pdf/fpdf"
 	"github.com/google/uuid"
 	"github.com/xuri/excelize/v2"
 
 	"hris/internal/attendance/domain"
 	"hris/internal/audit"
 	"hris/internal/httpx"
+	"hris/internal/pdfdoc"
 	"hris/internal/rbac"
 )
 
@@ -201,69 +201,118 @@ func buildRecapXLSX(res *domain.RecapResult) ([]byte, error) {
 }
 
 func buildRecapPDF(res *domain.RecapResult) ([]byte, error) {
-	pdf := fpdf.New("L", "mm", "A4", "")
-	pdf.SetMargins(10, 12, 10)
-	pdf.AddPage()
-	pdf.SetFont("Helvetica", "B", 13)
-	pdf.Cell(0, 7, fmt.Sprintf("Rekap Kehadiran & Lembur (%s s.d. %s)", res.From, res.To))
-	pdf.Ln(6)
-	pdf.SetFont("Helvetica", "", 8.5)
-	pdf.Cell(0, 5, fmt.Sprintf("Hari kerja periode: %d hari | Jumlah karyawan: %d", res.WorkingDays, len(res.Rows)))
-	pdf.Ln(7)
+	totPresent, totLateDays, totLateMin, totIncomplete, totAbsent, totOutside, totOTMin := 0, 0, 0, 0, 0, 0, 0
+	totOTMult := 0.0
 
-	type colDef struct {
-		title string
-		w     float64
-		align string
-	}
-	cols := []colDef{
-		{"Kode", 22, "L"}, {"Nama", 48, "L"}, {"Departemen", 38, "L"}, {"Kantor", 38, "L"},
-		{"HK", 12, "R"}, {"Hadir", 14, "R"}, {"Telat", 14, "R"}, {"Mnt Telat", 18, "R"},
-		{"Tdk Lkp", 16, "R"}, {"Alpa", 13, "R"}, {"Lembur(m)", 20, "R"}, {"Pengali", 20, "R"},
-	}
-	drawHeader := func() {
-		pdf.SetFillColor(24, 24, 27)
-		pdf.SetTextColor(255, 255, 255)
-		pdf.SetFont("Helvetica", "B", 8)
-		for _, c := range cols {
-			pdf.CellFormat(c.w, 7, c.title, "1", 0, c.align, true, 0, "")
-		}
-		pdf.Ln(-1)
-		pdf.SetTextColor(24, 24, 27)
-		pdf.SetFont("Helvetica", "", 8)
-	}
-	drawHeader()
+	rows := make([][]pdfdoc.Cell, 0, len(res.Rows))
+	for _, r := range res.Rows {
+		totPresent += r.PresentDays
+		totLateDays += r.LateDays
+		totLateMin += r.TotalLateMinutes
+		totIncomplete += r.IncompleteDays
+		totAbsent += r.AbsentDays
+		totOutside += r.OutsideGeofenceCount
+		totOTMin += r.OvertimeApprovedMinutes
+		totOTMult += r.OvertimeMultiplierHours
 
-	for _, row := range res.Rows {
-		if pdf.GetY() > 185 {
-			pdf.AddPage()
-			drawHeader()
+		lateTone := pdfdoc.ToneNeutral
+		lateText := "0"
+		if r.LateDays > 0 {
+			lateTone = pdfdoc.ToneWarning
+			lateText = fmt.Sprintf("%dh (%dm)", r.LateDays, r.TotalLateMinutes)
 		}
-		vals := []string{
-			truncPDF(row.EmployeeCode, 14), truncPDF(row.FullName, 28),
-			truncPDF(row.DepartmentName, 22), truncPDF(row.OfficeLocationName, 22),
-			fmt.Sprintf("%d", row.WorkingDays), fmt.Sprintf("%d", row.PresentDays),
-			fmt.Sprintf("%d", row.LateDays), fmt.Sprintf("%d", row.TotalLateMinutes),
-			fmt.Sprintf("%d", row.IncompleteDays), fmt.Sprintf("%d", row.AbsentDays),
-			fmt.Sprintf("%d", row.OvertimeApprovedMinutes), fmt.Sprintf("%.2f", row.OvertimeMultiplierHours),
+		absentTone := pdfdoc.ToneNeutral
+		if r.AbsentDays > 0 {
+			absentTone = pdfdoc.ToneDanger
 		}
-		for i, c := range cols {
-			pdf.CellFormat(c.w, 6.5, vals[i], "1", 0, c.align, false, 0, "")
+		outTone := pdfdoc.ToneNeutral
+		outBadge := false
+		if r.OutsideGeofenceCount > 0 {
+			outTone = pdfdoc.ToneWarning
+			outBadge = true
 		}
-		pdf.Ln(-1)
+		otMinText := "-"
+		otMultText := "-"
+		otTone := pdfdoc.ToneNeutral
+		if r.OvertimeApprovedMinutes > 0 {
+			otMinText = fmt.Sprintf("%d mnt", r.OvertimeApprovedMinutes)
+			otMultText = fmt.Sprintf("%.2fx", r.OvertimeMultiplierHours)
+			otTone = pdfdoc.ToneBrand
+		}
+
+		dept := r.DepartmentName
+		if dept == "" {
+			dept = "-"
+		}
+		off := r.OfficeLocationName
+		if off == "" {
+			off = "-"
+		}
+
+		rows = append(rows, []pdfdoc.Cell{
+			{Text: r.EmployeeCode, Bold: true},
+			{Text: r.FullName, Bold: true},
+			{Text: dept},
+			{Text: off},
+			{Text: fmt.Sprintf("%d/%d", r.PresentDays, r.WorkingDays), Bold: true, Tone: pdfdoc.ToneSuccess},
+			{Text: lateText, Tone: lateTone},
+			{Text: fmt.Sprintf("%d", r.IncompleteDays)},
+			{Text: fmt.Sprintf("%d", r.AbsentDays), Bold: r.AbsentDays > 0, Tone: absentTone},
+			{Text: fmt.Sprintf("%d", r.OutsideGeofenceCount), Tone: outTone, Badge: outBadge},
+			{Text: otMinText},
+			{Text: otMultText, Bold: r.OvertimeApprovedMinutes > 0, Tone: otTone},
+		})
 	}
 
-	var buf bytes.Buffer
-	if err := pdf.Output(&buf); err != nil {
-		return nil, err
+	anomalyTone := pdfdoc.ToneSuccess
+	if totLateDays+totOutside > 0 {
+		anomalyTone = pdfdoc.ToneWarning
 	}
-	return buf.Bytes(), nil
-}
 
-func truncPDF(s string, max int) string {
-	r := []rune(s)
-	if len(r) <= max {
-		return s
+	var totalsRow []pdfdoc.Cell
+	if len(res.Rows) > 0 {
+		totalsRow = []pdfdoc.Cell{
+			{Text: "TOTAL"},
+			{Text: fmt.Sprintf("%d karyawan", len(res.Rows))},
+			{Text: ""},
+			{Text: ""},
+			{Text: fmt.Sprintf("%d hari", totPresent), Tone: pdfdoc.ToneSuccess},
+			{Text: fmt.Sprintf("%dh (%dm)", totLateDays, totLateMin), Tone: pdfdoc.ToneWarning},
+			{Text: fmt.Sprintf("%d", totIncomplete)},
+			{Text: fmt.Sprintf("%d", totAbsent), Tone: pdfdoc.ToneDanger},
+			{Text: fmt.Sprintf("%d", totOutside), Tone: pdfdoc.ToneWarning},
+			{Text: fmt.Sprintf("%d mnt", totOTMin)},
+			{Text: fmt.Sprintf("%.2fx", totOTMult), Tone: pdfdoc.ToneBrand},
+		}
 	}
-	return string(r[:max-1]) + "."
+
+	return pdfdoc.RenderLandscape(pdfdoc.Report{
+		Category:  "REKAP KEHADIRAN & LEMBUR",
+		Title:     "Rekap Absensi & Lembur (PP 35/2021)",
+		Subtitle:  fmt.Sprintf("Ringkasan kehadiran periode %s s.d. %s sebagai dasar evaluasi operasional dan penggajian.", res.From, res.To),
+		MetaRight: fmt.Sprintf("Periode: %s s.d. %s", res.From, res.To),
+		KPIs: []pdfdoc.KPI{
+			{Label: "Total Karyawan", Value: fmt.Sprintf("%d", len(res.Rows)), Hint: "Karyawan aktif dalam cakupan", Tone: pdfdoc.ToneNeutral},
+			{Label: "Hari Kerja Periode", Value: fmt.Sprintf("%d hari", res.WorkingDays), Hint: fmt.Sprintf("%s s.d. %s", res.From, res.To), Tone: pdfdoc.ToneInfo},
+			{Label: "Telat / Luar Radius", Value: fmt.Sprintf("%d / %d", totLateDays, totOutside), Hint: fmt.Sprintf("Total %d menit terlambat", totLateMin), Tone: anomalyTone},
+			{Label: "Total Pengali Lembur", Value: fmt.Sprintf("%.2fx jam", totOTMult), Hint: fmt.Sprintf("%d menit lembur disetujui", totOTMin), Tone: pdfdoc.ToneBrand},
+		},
+		Columns: []pdfdoc.Column{
+			{Header: "Kode", Weight: 0.95, Align: "L"},
+			{Header: "Nama Karyawan", Weight: 1.9, Align: "L"},
+			{Header: "Departemen", Weight: 1.4, Align: "L"},
+			{Header: "Lokasi Kantor", Weight: 1.5, Align: "L"},
+			{Header: "Hadir", Weight: 0.85, Align: "R"},
+			{Header: "Telat", Weight: 1.05, Align: "R"},
+			{Header: "Tdk Lkp", Weight: 0.75, Align: "R"},
+			{Header: "Alpa", Weight: 0.65, Align: "R"},
+			{Header: "Luar Radius", Weight: 0.95, Align: "C"},
+			{Header: "Lembur", Weight: 0.9, Align: "R"},
+			{Header: "Pengali PP 35", Weight: 1.0, Align: "R"},
+		},
+		Rows:      rows,
+		TotalsRow: totalsRow,
+		EmptyText: "Tidak ada data rekap kehadiran untuk periode ini.",
+		PrintedAt: time.Now(),
+	})
 }
