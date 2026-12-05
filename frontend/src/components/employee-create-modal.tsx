@@ -2,6 +2,7 @@
 
 import { useEffect, useRef, useState } from "react";
 import { api, ApiError } from "@/lib/api";
+import { localDateISO } from "@/lib/date";
 import { FormError } from "./auth-shell";
 import { Modal } from "./modal";
 import { ManagerSelect } from "./manager-select";
@@ -33,7 +34,7 @@ const EMPTY_FORM = {
   address: "",
   emergency_contact_name: "",
   emergency_contact_phone: "",
-  join_date: new Date().toISOString().slice(0, 10),
+  join_date: "",
   employment_status: "ACTIVE",
   employment_type: "PERMANENT",
   effective_end_date: "",
@@ -57,21 +58,29 @@ export function EmployeeCreateModal({ open, canAssignRole, onClose, onCreated }:
 
   useEffect(() => {
     if (!open) return;
-    setForm({ ...EMPTY_FORM, join_date: new Date().toISOString().slice(0, 10) });
+    setForm({ ...EMPTY_FORM, join_date: localDateISO() });
     setManagerLabel("");
     setError(null);
     if (loaded.current) return;
-    loaded.current = true;
 
+    const ctrl = new AbortController();
     const reqs: Promise<unknown>[] = [
-      api<Department[]>("/org/departments?active=true&per_page=100").then((r) => setDepts(r.data)),
-      api<Position[]>("/org/positions?active=true&per_page=100").then((r) => setPositions(r.data)),
-      api<OfficeLocation[]>("/org/office-locations?active=true&per_page=100").then((r) => setOffices(r.data)),
+      api<Department[]>("/org/departments?active=true&per_page=100", { signal: ctrl.signal }).then((r) => setDepts(r.data)),
+      api<Position[]>("/org/positions?active=true&per_page=100", { signal: ctrl.signal }).then((r) => setPositions(r.data)),
+      api<OfficeLocation[]>("/org/office-locations?active=true&per_page=100", { signal: ctrl.signal }).then((r) => setOffices(r.data)),
     ];
     if (canAssignRole) {
-      reqs.push(api<RoleOption[]>("/system/roles").then((r) => setRoles(r.data)));
+      reqs.push(api<RoleOption[]>("/system/roles", { signal: ctrl.signal }).then((r) => setRoles(r.data)));
     }
-    Promise.all(reqs).catch(() => {});
+    Promise.all(reqs)
+      .then(() => {
+        if (!ctrl.signal.aborted) loaded.current = true;
+      })
+      .catch((err) => {
+        if (err instanceof DOMException && err.name === "AbortError") return;
+        setError(err instanceof ApiError ? err.message : "Gagal memuat data master organisasi.");
+      });
+    return () => ctrl.abort();
   }, [open, canAssignRole]);
 
   const set =

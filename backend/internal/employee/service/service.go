@@ -3,7 +3,9 @@ package service
 import (
 	"context"
 	"errors"
+	"log/slog"
 	"net/http"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -18,10 +20,11 @@ import (
 	"hris/internal/storage"
 )
 
-// Actor: pelaku request; CanAssignRole true hanya untuk pemegang system.manage (mencegah eskalasi hak oleh HR).
+// Actor: pelaku request; CanAssignRole true hanya untuk pemegang system.manage=ALL (mencegah eskalasi hak oleh HR).
 type Actor struct {
 	UserID        uuid.UUID
 	CanAssignRole bool
+	IsSuperAdmin  bool
 }
 
 type Service struct {
@@ -29,15 +32,44 @@ type Service struct {
 	cipher     *security.Cipher
 	store      storage.ObjectStore
 	activation domain.ActivationSender
+	bgCtx      context.Context
+	bgCancel   context.CancelFunc
 	bgWG       sync.WaitGroup
+	exportSem  chan struct{}
 }
 
 func New(repo domain.Repository, c *security.Cipher, store storage.ObjectStore, act domain.ActivationSender) *Service {
-	return &Service{repo: repo, cipher: c, store: store, activation: act}
+	bgCtx, bgCancel := context.WithCancel(context.Background())
+	return &Service{
+		repo:       repo,
+		cipher:     c,
+		store:      store,
+		activation: act,
+		bgCtx:      bgCtx,
+		bgCancel:   bgCancel,
+		exportSem:  make(chan struct{}, 4),
+	}
 }
 
-// Close menunggu seluruh goroutine latar belakang (mis. pengiriman email aktivasi import) selesai.
-func (s *Service) Close() { s.bgWG.Wait() }
+// Close menunggu kiriman latar belakang selesai secara wajar (maks 5 detik), lalu membatalkan sisanya agar shutdown tidak menggantung.
+func (s *Service) Close() {
+	done := make(chan struct{})
+	go func() {
+		s.bgWG.Wait()
+		close(done)
+	}()
+	select {
+	case <-done:
+		if s.bgCancel != nil {
+			s.bgCancel()
+		}
+	case <-time.After(5 * time.Second):
+		if s.bgCancel != nil {
+			s.bgCancel()
+		}
+		<-done
+	}
+}
 
 func validateActiveRefs(ctx context.Context, repo domain.Repository, deptID, posID, officeID uuid.UUID, managerID *uuid.UUID) error {
 	st, err := repo.CheckActiveRefs(ctx, deptID, posID, officeID, managerID)
@@ -65,20 +97,18 @@ func validateActiveRefs(ctx context.Context, repo domain.Repository, deptID, pos
 
 var allScope = rbac.ResolvedScope{Type: rbac.ScopeAll}
 
-func aad(id uuid.UUID, field string) []byte { return append(id[:len(id):len(id)], field...) }
-
 func (s *Service) encrypt(id uuid.UUID, field, value string) ([]byte, error) {
 	if value == "" {
 		return nil, nil
 	}
-	return s.cipher.Encrypt([]byte(value), aad(id, field))
+	return s.cipher.Encrypt([]byte(value), security.AAD(id, field))
 }
 
 func (s *Service) decrypt(id uuid.UUID, field string, enc []byte) (string, error) {
 	if len(enc) == 0 {
 		return "", nil
 	}
-	b, err := s.cipher.Decrypt(enc, aad(id, field))
+	b, err := s.cipher.Decrypt(enc, security.AAD(id, field))
 	return string(b), err
 }
 
@@ -134,7 +164,7 @@ func strPtr(s string) *string {
 // ---------- Read ----------
 
 func (s *Service) List(ctx context.Context, scope rbac.ResolvedScope, f domain.Filter, p httpx.PageRequest) (domain.PageResult[domain.ListItem], error) {
-	s.normalizeFilter(&f)
+	s.normalizeFilter(&f, scope.Type != rbac.ScopeLimited)
 	res, err := s.repo.List(ctx, scope, f, p)
 	if err != nil {
 		return res, err
@@ -147,10 +177,13 @@ func (s *Service) List(ctx context.Context, scope rbac.ResolvedScope, f domain.F
 	return res, nil
 }
 
-// normalizeFilter: pencarian 16 digit diperlakukan sebagai NIK (lewat blind index, tanpa dekripsi).
-func (s *Service) normalizeFilter(f *domain.Filter) {
+// normalizeFilter: pencarian 16 digit diperlakukan sebagai NIK (lewat blind index) hanya untuk scope non-LIMITED.
+func (s *Service) normalizeFilter(f *domain.Filter, allowNIKSearch bool) {
 	f.Search = strings.TrimSpace(f.Search)
-	if len(f.Search) == 16 && strings.Trim(f.Search, "0123456789") == "" {
+	if len(f.Search) > 100 {
+		f.Search = f.Search[:100]
+	}
+	if allowNIKSearch && len(f.Search) == 16 && strings.Trim(f.Search, "0123456789") == "" {
 		f.NationalIDHash = s.cipher.BlindIndex(f.Search)
 		f.Search = ""
 	}
@@ -163,12 +196,18 @@ func (s *Service) Get(ctx context.Context, scope rbac.ResolvedScope, id uuid.UUI
 	if err != nil {
 		return nil, translate(err)
 	}
-	if nik, err := s.decrypt(d.ID, "national_id", d.NationalIDEnc); err == nil && nik != "" {
-		m := maskTail(nik, 4)
-		d.NationalIDMasked = &m
-	}
 	if scope.Type == rbac.ScopeLimited {
 		d.Redact()
+		return d, nil
+	}
+	if len(d.NationalIDEnc) > 0 {
+		nik, err := s.decrypt(d.ID, "national_id", d.NationalIDEnc)
+		if err != nil {
+			slog.Error("gagal mendekripsi NIK karyawan", "employee_id", d.ID, "err", err)
+		} else if nik != "" {
+			m := maskTail(nik, 4)
+			d.NationalIDMasked = &m
+		}
 	}
 	return d, nil
 }
@@ -183,8 +222,12 @@ func (s *Service) Me(ctx context.Context, userID uuid.UUID) (*domain.Detail, err
 }
 
 func (s *Service) Employments(ctx context.Context, scope rbac.ResolvedScope, id uuid.UUID) ([]domain.Employment, error) {
-	if _, err := s.repo.Get(ctx, scope, id); err != nil {
+	ok, err := s.repo.ExistsScoped(ctx, scope, id)
+	if err != nil {
 		return nil, translate(err)
+	}
+	if !ok {
+		return nil, httpx.ErrNotFound
 	}
 	return s.repo.ListEmployments(ctx, id)
 }
@@ -203,10 +246,21 @@ func (s *Service) Create(ctx context.Context, actor Actor, in domain.CreateInput
 	if in.RoleID != nil && !actor.CanAssignRole {
 		return nil, httpx.NewError(http.StatusForbidden, "ROLE_ASSIGN_FORBIDDEN", "Hanya administrator sistem yang dapat menentukan role pengguna.")
 	}
-	empID, _ := uuid.NewV7()
-	userID, _ := uuid.NewV7()
+	empID, err := uuid.NewV7()
+	if err != nil {
+		return nil, err
+	}
+	userID, err := uuid.NewV7()
+	if err != nil {
+		return nil, err
+	}
 
-	err := s.repo.WithTx(ctx, func(tx domain.Repository) error {
+	err = s.repo.WithTx(ctx, func(tx domain.Repository) error {
+		if in.RoleID != nil && !actor.IsSuperAdmin {
+			if superID, rerr := tx.RoleIDByCode(ctx, "SUPER_ADMIN"); rerr == nil && *in.RoleID == superID {
+				return httpx.NewError(http.StatusForbidden, "PRIVILEGE_ESCALATION_FORBIDDEN", "Hanya Super Admin yang dapat menetapkan role Super Admin.")
+			}
+		}
 		if err := validateActiveRefs(ctx, tx, in.DepartmentID, in.PositionID, in.OfficeLocationID, in.ManagerID); err != nil {
 			return err
 		}
@@ -270,10 +324,12 @@ func (s *Service) insertEmployee(ctx context.Context, tx domain.Repository, empI
 	return nil
 }
 
-// insertInitialEmployment dipisah dari insertEmployee agar import massal dapat memasukkan seluruh karyawan
-// lebih dulu (atasan bisa berada di baris yang lebih bawah) sebelum relasi manager_id dibuat.
+// insertInitialEmployment menyisipkan baris pekerjaan awal dalam transaksi pembuatan karyawan.
 func (s *Service) insertInitialEmployment(ctx context.Context, tx domain.Repository, actor, empID uuid.UUID, in domain.CreateInput) error {
-	emID, _ := uuid.NewV7()
+	emID, err := uuid.NewV7()
+	if err != nil {
+		return err
+	}
 	if err := tx.InsertEmployment(ctx, domain.NewEmployment{
 		ID: emID, EmployeeID: empID, DepartmentID: in.DepartmentID, PositionID: in.PositionID,
 		OfficeLocationID: in.OfficeLocationID, ManagerID: in.ManagerID, Type: in.EmploymentType,
@@ -299,8 +355,10 @@ func (s *Service) ResendActivation(ctx context.Context, actor uuid.UUID, scope r
 		return false, httpx.NewError(http.StatusConflict, "ALREADY_ACTIVATED", "Akun karyawan sudah aktif atau dinonaktifkan.")
 	}
 	sent := s.sendActivation(ctx, emp.UserID, emp.Email, emp.FullName)
-	_ = s.record(ctx, s.repo, actor, "EMPLOYEE_ACTIVATION_RESENT", id, audit.SeverityInfo, nil,
-		map[string]any{"email": emp.Email, "sent": sent})
+	if err := s.record(ctx, s.repo, actor, "EMPLOYEE_ACTIVATION_RESENT", id, audit.SeverityInfo, nil,
+		map[string]any{"email": emp.Email, "sent": sent}); err != nil {
+		slog.Error("gagal mencatat audit EMPLOYEE_ACTIVATION_RESENT", "err", err, "employee_id", id)
+	}
 	return sent, nil
 }
 
@@ -309,7 +367,11 @@ func (s *Service) sendActivation(ctx context.Context, userID uuid.UUID, email, n
 	if err == nil {
 		err = s.activation.SendActivationEmail(email, name, link)
 	}
-	return err == nil
+	if err != nil {
+		slog.Error("gagal mengirim email aktivasi karyawan", "user_id", userID, "err", err)
+		return false
+	}
+	return true
 }
 
 // ---------- Update ----------
@@ -325,57 +387,53 @@ func (s *Service) Update(ctx context.Context, actor uuid.UUID, scope rbac.Resolv
 	if err != nil {
 		return nil, err
 	}
-	old, err := s.repo.Get(ctx, scope, id)
-	if err != nil {
-		return nil, translate(err)
-	}
 	if len(cols) == 0 && in.NationalID == nil {
 		return s.Get(ctx, scope, id)
 	}
+	var enc []byte
+	var hash *string
+	if in.NationalID != nil && *in.NationalID != "" {
+		if enc, err = s.encrypt(id, "national_id", *in.NationalID); err != nil {
+			return nil, err
+		}
+		h := s.cipher.BlindIndex(*in.NationalID)
+		hash = &h
+	}
 	err = s.repo.WithTx(ctx, func(tx domain.Repository) error {
+		ok, err := tx.ExistsScoped(ctx, scope, id)
+		if err != nil {
+			return err
+		}
+		if !ok {
+			return domain.ErrNotFound
+		}
+		if _, _, _, err := tx.LockEmployeeForUpdate(ctx, id); err != nil {
+			return err
+		}
 		if err := tx.UpdateColumns(ctx, id, cols); err != nil {
 			return err
 		}
 		if in.NationalID != nil {
-			enc, err := s.encrypt(id, "national_id", *in.NationalID)
-			if err != nil {
-				return err
-			}
-			var hash *string
-			if *in.NationalID != "" {
-				h := s.cipher.BlindIndex(*in.NationalID)
-				hash = &h
-			}
 			if err := tx.UpdateNationalID(ctx, id, enc, hash); err != nil {
 				return err
 			}
 		}
-		oldV, newV := profileDiff(old, cols), map[string]any{}
-		for k, v := range cols {
-			newV[k] = fmtDate(v)
+		// Kepatuhan UU PDP: catat nama kolom profil yang diubah (tanpa nilai PII mentah) pada audit log append-only.
+		changed := make([]string, 0, len(cols)+1)
+		for k := range cols {
+			changed = append(changed, k)
 		}
 		if in.NationalID != nil {
-			oldV["national_id"], newV["national_id"] = "changed", "changed"
+			changed = append(changed, "national_id")
 		}
-		return s.record(ctx, tx, actor, "EMPLOYEE_UPDATED", id, audit.SeverityInfo, oldV, newV)
+		sort.Strings(changed)
+		return s.record(ctx, tx, actor, "EMPLOYEE_UPDATED", id, audit.SeverityInfo, nil,
+			map[string]any{"changed_fields": changed, "field_count": len(changed)})
 	})
 	if err != nil {
 		return nil, translate(err)
 	}
 	return s.Get(ctx, scope, id)
-}
-
-func profileDiff(d *domain.Detail, cols map[string]any) map[string]any {
-	cur := map[string]any{
-		"full_name": d.FullName, "personal_email": d.PersonalEmail, "phone_number": d.PhoneNumber,
-		"birth_date": d.BirthDate, "gender": d.Gender, "marital_status": d.MaritalStatus, "address": d.Address,
-		"emergency_contact_name": d.EmergencyContactName, "emergency_contact_phone": d.EmergencyContactPhone,
-	}
-	out := map[string]any{}
-	for k := range cols {
-		out[k] = cur[k]
-	}
-	return out
 }
 
 // ---------- Employment (mutasi / promosi / kontrak) ----------
@@ -391,7 +449,7 @@ func (s *Service) ChangeEmployment(ctx context.Context, actor uuid.UUID, scope r
 		return nil, httpx.Validation(httpx.Detail{Field: "manager_id", Issue: "Karyawan tidak dapat menjadi atasan dirinya sendiri"})
 	}
 	err := s.repo.WithTx(ctx, func(tx domain.Repository) error {
-		if _, err := tx.Get(ctx, allScope, id); err != nil {
+		if _, _, _, err := tx.LockEmployeeForUpdate(ctx, id); err != nil {
 			return err
 		}
 		if err := validateActiveRefs(ctx, tx, in.DepartmentID, in.PositionID, in.OfficeLocationID, in.ManagerID); err != nil {
@@ -421,7 +479,10 @@ func (s *Service) ChangeEmployment(ctx context.Context, actor uuid.UUID, scope r
 				return err
 			}
 		}
-		emID, _ := uuid.NewV7()
+		emID, err := uuid.NewV7()
+		if err != nil {
+			return err
+		}
 		if err := tx.InsertEmployment(ctx, domain.NewEmployment{
 			ID: emID, EmployeeID: id, DepartmentID: in.DepartmentID, PositionID: in.PositionID,
 			OfficeLocationID: in.OfficeLocationID, ManagerID: in.ManagerID, Type: in.EmploymentType,
@@ -447,7 +508,7 @@ func (s *Service) ChangeEmployment(ctx context.Context, actor uuid.UUID, scope r
 
 // ---------- Status / offboarding ----------
 
-func (s *Service) ChangeStatus(ctx context.Context, actor uuid.UUID, scope rbac.ResolvedScope, id uuid.UUID, in domain.StatusInput) (*domain.Detail, error) {
+func (s *Service) ChangeStatus(ctx context.Context, actor Actor, scope rbac.ResolvedScope, id uuid.UUID, in domain.StatusInput) (*domain.Detail, error) {
 	if scope.Type != rbac.ScopeAll {
 		return nil, httpx.ErrForbidden
 	}
@@ -455,12 +516,19 @@ func (s *Service) ChangeStatus(ctx context.Context, actor uuid.UUID, scope rbac.
 		return nil, err
 	}
 	err := s.repo.WithTx(ctx, func(tx domain.Repository) error {
-		old, err := tx.Get(ctx, allScope, id)
+		targetUserID, targetRoleCode, _, err := tx.LockEmployeeForUpdate(ctx, id)
 		if err != nil {
 			return err
 		}
-		if old.UserID == actor {
+		if targetUserID == actor.UserID {
 			return httpx.NewError(http.StatusForbidden, "SELF_MODIFY_FORBIDDEN", "Anda tidak dapat mengubah status kepegawaian diri sendiri.")
+		}
+		if targetRoleCode == "SUPER_ADMIN" && !actor.IsSuperAdmin {
+			return httpx.NewError(http.StatusForbidden, "PRIVILEGE_ESCALATION_FORBIDDEN", "Hanya Super Admin yang dapat mengubah status kepegawaian akun Super Admin.")
+		}
+		old, err := tx.Get(ctx, allScope, id)
+		if err != nil {
+			return err
 		}
 		terminal := domain.IsTerminalStatus(in.Status)
 		var resign *time.Time
@@ -470,6 +538,9 @@ func (s *Service) ChangeStatus(ctx context.Context, actor uuid.UUID, scope rbac.
 				t = *in.ResignDateT
 			}
 			d := time.Date(t.Year(), t.Month(), t.Day(), 0, 0, 0, 0, time.UTC)
+			if jd, perr := time.Parse(domain.DateLayout, old.JoinDate); perr == nil && d.Before(jd) {
+				return httpx.Validation(httpx.Detail{Field: "resign_date", Issue: "Tanggal keluar tidak boleh sebelum tanggal bergabung (" + old.JoinDate + ")"})
+			}
 			resign = &d
 		}
 		userID, err := tx.SetStatus(ctx, id, in.Status, resign)
@@ -478,6 +549,9 @@ func (s *Service) ChangeStatus(ctx context.Context, actor uuid.UUID, scope rbac.
 		}
 		switch {
 		case terminal:
+			if err := tx.CloseCurrentEmployment(ctx, id, *resign); err != nil {
+				return err
+			}
 			if err := tx.SetUserAccess(ctx, userID, true); err != nil {
 				return err
 			}
@@ -489,7 +563,7 @@ func (s *Service) ChangeStatus(ctx context.Context, actor uuid.UUID, scope rbac.
 				return err
 			}
 		}
-		return s.record(ctx, tx, actor, "EMPLOYEE_STATUS_CHANGED", id, audit.SeverityHigh,
+		return s.record(ctx, tx, actor.UserID, "EMPLOYEE_STATUS_CHANGED", id, audit.SeverityHigh,
 			map[string]any{"employment_status": old.EmploymentStatus},
 			map[string]any{"employment_status": in.Status, "reason": in.Reason, "login_disabled": terminal})
 	})

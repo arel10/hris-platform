@@ -1,11 +1,17 @@
 package domain
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
+	"image"
+	_ "image/jpeg"
+	_ "image/png"
+	"net/mail"
 	"regexp"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/google/uuid"
 
@@ -44,13 +50,26 @@ var (
 	docTypes      = map[string]bool{"KTP": true, "NPWP": true, "CONTRACT": true, "DIPLOMA": true, "MEDICAL_CERT": true, "OTHER": true}
 	taxMethods    = map[string]bool{"GROSS": true, "GROSS_UP": true, "NET": true}
 
-	emailRe = regexp.MustCompile(`^[^@\s]+@[^@\s]+\.[^@\s]+$`)
 	codeRe  = regexp.MustCompile(`^[A-Z0-9][A-Z0-9_-]{1,29}$`)
 	nikRe   = regexp.MustCompile(`^\d{16}$`)
+	npwpRe  = regexp.MustCompile(`^\d{15,16}$`)
+	bpjsRe  = regexp.MustCompile(`^\d{8,20}$`)
 	phoneRe = regexp.MustCompile(`^[0-9+\-\s()]{6,30}$`)
 	ptkpRe  = regexp.MustCompile(`^(TK|K|HB)/[0-3]$`)
 	digitRe = regexp.MustCompile(`^[0-9]{4,30}$`)
 )
+
+func validEmail(s string) bool {
+	if s == "" || len(s) > 254 || strings.ContainsAny(s, " \t\r\n,;") {
+		return false
+	}
+	addr, err := mail.ParseAddress(s)
+	if err != nil || addr.Address != s {
+		return false
+	}
+	_, dom, ok := strings.Cut(s, "@")
+	return ok && strings.Contains(dom, ".") && !strings.HasPrefix(dom, ".") && !strings.HasSuffix(dom, ".") && !strings.Contains(dom, "..")
+}
 
 // IsTerminalStatus: status yang menonaktifkan akun login (offboarding).
 func IsTerminalStatus(s string) bool {
@@ -105,7 +124,7 @@ type Detail struct {
 // Redact menyembunyikan data pribadi non-esensial untuk scope LIMITED (mis. Finance).
 func (d *Detail) Redact() {
 	d.Limited = true
-	d.PersonalEmail, d.BirthDate, d.Gender, d.MaritalStatus = nil, nil, nil, nil
+	d.PersonalEmail, d.BirthDate, d.Gender, d.MaritalStatus, d.NationalIDMasked = nil, nil, nil, nil, nil
 	d.PhoneNumber, d.Address = "", ""
 	d.EmergencyContactName, d.EmergencyContactPhone = "", ""
 }
@@ -218,7 +237,7 @@ func validPhone(field, v string, d *[]httpx.Detail) string {
 
 func validEmailOpt(field, v string, d *[]httpx.Detail) string {
 	v = strings.ToLower(strings.TrimSpace(v))
-	if v != "" && (!emailRe.MatchString(v) || len(v) > 255) {
+	if v != "" && !validEmail(v) {
 		*d = append(*d, httpx.Detail{Field: field, Issue: "Format email tidak valid"})
 	}
 	return v
@@ -236,7 +255,7 @@ func validNIKOpt(v string, d *[]httpx.Detail) string {
 func (in *CreateInput) Validate() error {
 	var d []httpx.Detail
 	in.Email = strings.ToLower(strings.TrimSpace(in.Email))
-	if !emailRe.MatchString(in.Email) || len(in.Email) > 255 {
+	if !validEmail(in.Email) {
 		d = append(d, httpx.Detail{Field: "email", Issue: "Format email tidak valid"})
 	}
 	in.FullName = text("full_name", in.FullName, 150, &d)
@@ -391,8 +410,8 @@ func (in *StatusInput) Validate() error {
 	}
 	in.ResignDateT = parseDate("resign_date", in.ResignDate, false, &d)
 	in.Reason = text("reason", in.Reason, 500, &d)
-	if IsTerminalStatus(in.Status) && len(in.Reason) < 3 {
-		d = append(d, httpx.Detail{Field: "reason", Issue: "Alasan offboarding wajib diisi"})
+	if IsTerminalStatus(in.Status) && utf8.RuneCountInString(in.Reason) < 3 {
+		d = append(d, httpx.Detail{Field: "reason", Issue: "Alasan offboarding wajib diisi (minimal 3 karakter)"})
 	}
 	if len(d) > 0 {
 		return httpx.Validation(d...)
@@ -494,8 +513,8 @@ func (in *BankTaxInput) Validate() error {
 		d = append(d, httpx.Detail{Field: "account_number", Issue: "Nomor rekening 4-30 digit angka"})
 	}
 	in.NPWP = strings.NewReplacer(".", "", "-", "", " ", "").Replace(strings.TrimSpace(in.NPWP))
-	if in.NPWP != "" && len(in.NPWP) != 15 && len(in.NPWP) != 16 {
-		d = append(d, httpx.Detail{Field: "npwp", Issue: "NPWP 15 atau 16 digit"})
+	if in.NPWP != "" && !npwpRe.MatchString(in.NPWP) {
+		d = append(d, httpx.Detail{Field: "npwp", Issue: "NPWP harus 15 atau 16 digit angka"})
 	}
 	in.PTKPStatus = strings.ToUpper(strings.TrimSpace(in.PTKPStatus))
 	if in.PTKPStatus == "" {
@@ -511,10 +530,13 @@ func (in *BankTaxInput) Validate() error {
 	if !taxMethods[in.TaxMethod] {
 		d = append(d, httpx.Detail{Field: "tax_method", Issue: "Harus GROSS, GROSS_UP, atau NET"})
 	}
-	in.BPJSKesehatanNo = strings.TrimSpace(in.BPJSKesehatanNo)
-	in.BPJSKetenagakerjaanNo = strings.TrimSpace(in.BPJSKetenagakerjaanNo)
-	if len(in.BPJSKesehatanNo) > 30 || len(in.BPJSKetenagakerjaanNo) > 30 {
-		d = append(d, httpx.Detail{Field: "bpjs_kesehatan_no", Issue: "Maks 30 karakter"})
+	in.BPJSKesehatanNo = strings.NewReplacer(" ", "", "-", "").Replace(strings.TrimSpace(in.BPJSKesehatanNo))
+	in.BPJSKetenagakerjaanNo = strings.NewReplacer(" ", "", "-", "").Replace(strings.TrimSpace(in.BPJSKetenagakerjaanNo))
+	if in.BPJSKesehatanNo != "" && !bpjsRe.MatchString(in.BPJSKesehatanNo) {
+		d = append(d, httpx.Detail{Field: "bpjs_kesehatan_no", Issue: "Nomor BPJS Kesehatan harus 8-20 digit angka"})
+	}
+	if in.BPJSKetenagakerjaanNo != "" && !bpjsRe.MatchString(in.BPJSKetenagakerjaanNo) {
+		d = append(d, httpx.Detail{Field: "bpjs_ketenagakerjaan_no", Issue: "Nomor BPJS Ketenagakerjaan harus 8-20 digit angka"})
 	}
 	if len(d) > 0 {
 		return httpx.Validation(d...)
@@ -543,15 +565,19 @@ const MaxDocumentBytes = 5 << 20
 // ValidDocumentType memeriksa jenis dokumen.
 func ValidDocumentType(t string) bool { return docTypes[strings.ToUpper(t)] }
 
-// DetectMime memeriksa magic bytes (bukan ekstensi) dan mengembalikan mime + ekstensi aman.
+// DetectMime memeriksa magic bytes + struktur header gambar (bukan ekstensi) dan mengembalikan mime + ekstensi aman.
 func DetectMime(b []byte) (mime, ext string, ok bool) {
 	switch {
 	case len(b) >= 5 && string(b[:5]) == "%PDF-":
 		return "application/pdf", "pdf", true
 	case len(b) >= 3 && b[0] == 0xFF && b[1] == 0xD8 && b[2] == 0xFF:
-		return "image/jpeg", "jpg", true
+		if _, format, err := image.DecodeConfig(bytes.NewReader(b)); err == nil && format == "jpeg" {
+			return "image/jpeg", "jpg", true
+		}
 	case len(b) >= 8 && string(b[:8]) == "\x89PNG\r\n\x1a\n":
-		return "image/png", "png", true
+		if _, format, err := image.DecodeConfig(bytes.NewReader(b)); err == nil && format == "png" {
+			return "image/png", "png", true
+		}
 	}
 	return "", "", false
 }

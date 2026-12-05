@@ -24,9 +24,21 @@ func (s *Service) GetRole(ctx context.Context, id uuid.UUID) (*domain.Role, erro
 	return role, err
 }
 
-func (s *Service) CreateRole(ctx context.Context, actorID uuid.UUID, in domain.RoleInput) (*domain.Role, error) {
+func grantsSystemManage(grants []domain.Grant) bool {
+	for _, g := range grants {
+		if g.Code == "system.manage" && g.Scope != "" && g.Scope != "NONE" {
+			return true
+		}
+	}
+	return false
+}
+
+func (s *Service) CreateRole(ctx context.Context, actorID uuid.UUID, actorRoleCode string, in domain.RoleInput) (*domain.Role, error) {
 	if err := in.NormalizeAndValidate(true); err != nil {
 		return nil, err
+	}
+	if actorRoleCode != domain.RoleCodeSuperAdmin && (in.Code == domain.RoleCodeSuperAdmin || grantsSystemManage(in.Permissions)) {
+		return nil, httpx.NewError(http.StatusForbidden, "PRIVILEGE_ESCALATION_FORBIDDEN", "Hanya Super Admin yang dapat memberikan izin system.manage.")
 	}
 	id, err := uuid.NewV7()
 	if err != nil {
@@ -57,12 +69,21 @@ func (s *Service) CreateRole(ctx context.Context, actorID uuid.UUID, in domain.R
 	return s.GetRole(ctx, id)
 }
 
-func (s *Service) UpdateRole(ctx context.Context, actorID, id uuid.UUID, in domain.RoleInput) (*domain.Role, error) {
+func (s *Service) UpdateRole(ctx context.Context, actorID uuid.UUID, actorRoleCode string, id uuid.UUID, in domain.RoleInput) (*domain.Role, error) {
 	if err := in.NormalizeAndValidate(false); err != nil {
 		return nil, err
 	}
+	if actorRoleCode != domain.RoleCodeSuperAdmin && grantsSystemManage(in.Permissions) {
+		return nil, httpx.NewError(http.StatusForbidden, "PRIVILEGE_ESCALATION_FORBIDDEN", "Hanya Super Admin yang dapat memberikan izin system.manage.")
+	}
 
 	err := s.repo.WithTx(ctx, func(tx domain.Repository) error {
+		if err := tx.LockRoleForUpdate(ctx, id); err != nil {
+			if errors.Is(err, domain.ErrNotFound) {
+				return httpx.ErrNotFound
+			}
+			return err
+		}
 		old, err := tx.GetRole(ctx, id)
 		if errors.Is(err, domain.ErrNotFound) {
 			return httpx.ErrNotFound
@@ -91,6 +112,12 @@ func (s *Service) UpdateRole(ctx context.Context, actorID, id uuid.UUID, in doma
 
 func (s *Service) DeleteRole(ctx context.Context, actorID, id uuid.UUID) error {
 	return s.repo.WithTx(ctx, func(tx domain.Repository) error {
+		if err := tx.LockRoleForUpdate(ctx, id); err != nil {
+			if errors.Is(err, domain.ErrNotFound) {
+				return httpx.ErrNotFound
+			}
+			return err
+		}
 		old, err := tx.GetRole(ctx, id)
 		if errors.Is(err, domain.ErrNotFound) {
 			return httpx.ErrNotFound
@@ -105,6 +132,9 @@ func (s *Service) DeleteRole(ctx context.Context, actorID, id uuid.UUID) error {
 			return httpx.NewError(http.StatusConflict, "ROLE_IN_USE", "Role masih dipakai oleh pengguna.")
 		}
 		if err := tx.DeleteRole(ctx, id); err != nil {
+			if errors.Is(err, domain.ErrForeignKey) {
+				return httpx.NewError(http.StatusConflict, "ROLE_IN_USE", "Role masih dipakai oleh pengguna.")
+			}
 			return err
 		}
 		return recordAudit(ctx, tx, actorID, "ROLE_DELETED", "ROLE", &id, audit.SeverityHigh,

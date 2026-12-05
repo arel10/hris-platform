@@ -109,11 +109,13 @@ type Repository interface {
 	List(ctx context.Context, scope rbac.ResolvedScope, f Filter, p httpx.PageRequest) (PageResult[ListItem], error)
 	ListAll(ctx context.Context, scope rbac.ResolvedScope, f Filter, limit int) ([]ListItem, error)
 	Get(ctx context.Context, scope rbac.ResolvedScope, id uuid.UUID) (*Detail, error)
+	ExistsScoped(ctx context.Context, scope rbac.ResolvedScope, id uuid.UUID) (bool, error)
 	EmployeeIDByUser(ctx context.Context, userID uuid.UUID) (uuid.UUID, error)
 	ListEmployments(ctx context.Context, employeeID uuid.UUID) ([]Employment, error)
 	CurrentEmployment(ctx context.Context, employeeID uuid.UUID) (*Employment, error)
 
 	// Perubahan
+	LockEmployeeForUpdate(ctx context.Context, id uuid.UUID) (userID uuid.UUID, roleCode, disabledReason string, err error)
 	UpdateColumns(ctx context.Context, id uuid.UUID, cols map[string]any) error
 	UpdateNationalID(ctx context.Context, id uuid.UUID, enc []byte, hash *string) error
 	CloseCurrentEmployment(ctx context.Context, employeeID uuid.UUID, end time.Time) error
@@ -134,7 +136,7 @@ type Repository interface {
 	SoftDeleteDocument(ctx context.Context, employeeID, docID uuid.UUID) error
 
 	// Import
-	LoadRefs(ctx context.Context) (*Refs, error)
+	LoadRefs(ctx context.Context, managerCodes []string) (*Refs, error)
 	FindExisting(ctx context.Context, emails, codes, nikHashes []string) (*Existing, error)
 }
 

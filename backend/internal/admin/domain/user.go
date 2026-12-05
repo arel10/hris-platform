@@ -1,9 +1,10 @@
 package domain
 
 import (
-	"regexp"
+	"net/mail"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/google/uuid"
 
@@ -16,7 +17,17 @@ const (
 	UserStatusDisabled = "DISABLED"
 )
 
-var emailRe = regexp.MustCompile(`^[^@\s]+@[^@\s]+\.[^@\s]+$`)
+func validEmail(s string) bool {
+	if s == "" || len(s) > 254 || strings.ContainsAny(s, " \t\r\n,;") {
+		return false
+	}
+	addr, err := mail.ParseAddress(s)
+	if err != nil || addr.Address != s {
+		return false
+	}
+	_, dom, ok := strings.Cut(s, "@")
+	return ok && strings.Contains(dom, ".") && !strings.HasPrefix(dom, ".") && !strings.HasSuffix(dom, ".") && !strings.Contains(dom, "..")
+}
 
 type User struct {
 	ID          uuid.UUID  `json:"id"`
@@ -32,7 +43,6 @@ type User struct {
 }
 
 type UserBasic struct {
-	ID       uuid.UUID
 	Email    string
 	FullName string
 	Status   string
@@ -48,10 +58,10 @@ func (in *CreateUserInput) NormalizeAndValidate() error {
 	in.Email = strings.ToLower(strings.TrimSpace(in.Email))
 	in.FullName = strings.TrimSpace(in.FullName)
 	var details []httpx.Detail
-	if !emailRe.MatchString(in.Email) || len(in.Email) > 255 {
+	if !validEmail(in.Email) {
 		details = append(details, httpx.Detail{Field: "email", Issue: "Format email tidak valid"})
 	}
-	if in.FullName == "" || len(in.FullName) > 150 {
+	if n := utf8.RuneCountInString(in.FullName); n == 0 || n > 150 {
 		details = append(details, httpx.Detail{Field: "full_name", Issue: "Nama wajib diisi (maks 150 karakter)"})
 	}
 	if in.RoleID == uuid.Nil {

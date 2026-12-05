@@ -130,8 +130,8 @@ func (r *Postgres) loadMap(ctx context.Context, query string) (map[string]uuid.U
 	return m, rows.Err()
 }
 
-func (r *Postgres) LoadRefs(ctx context.Context) (*domain.Refs, error) {
-	refs := &domain.Refs{}
+func (r *Postgres) LoadRefs(ctx context.Context, managerCodes []string) (*domain.Refs, error) {
+	refs := &domain.Refs{Employees: map[string]uuid.UUID{}}
 	var err error
 	if refs.Departments, err = r.loadMap(ctx, `SELECT code, id FROM departments WHERE is_active`); err != nil {
 		return nil, err
@@ -142,8 +142,27 @@ func (r *Postgres) LoadRefs(ctx context.Context) (*domain.Refs, error) {
 	if refs.Offices, err = r.loadMap(ctx, `SELECT code, id FROM office_locations WHERE is_active`); err != nil {
 		return nil, err
 	}
-	if refs.Employees, err = r.loadMap(ctx, `SELECT employee_code, id FROM employees`); err != nil {
-		return nil, err
+	// Hanya muat karyawan aktif yang benar-benar dirujuk sebagai manager_code di file import (hindari full-table scan).
+	if len(managerCodes) > 0 {
+		rows, err := r.q.Query(ctx, `
+			SELECT employee_code, id FROM employees
+			WHERE employee_code = ANY($1) AND employment_status NOT IN ('RESIGNED','TERMINATED','RETIRED')`,
+			managerCodes)
+		if err != nil {
+			return nil, err
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var code string
+			var id uuid.UUID
+			if err := rows.Scan(&code, &id); err != nil {
+				return nil, err
+			}
+			refs.Employees[code] = id
+		}
+		if err := rows.Err(); err != nil {
+			return nil, err
+		}
 	}
 	if refs.Roles, err = r.loadMap(ctx, `SELECT code, id FROM roles`); err != nil {
 		return nil, err

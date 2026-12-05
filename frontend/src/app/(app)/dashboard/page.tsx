@@ -7,6 +7,7 @@ import {
   IconArrowRight,
   IconBuilding,
   IconCheckCircle,
+  IconClock,
   IconFileText,
   IconKey,
   IconShield,
@@ -39,6 +40,22 @@ export default async function DashboardPage() {
 
   const quickLinks = [
     {
+      href: "/attendance",
+      title: "Absensi Harian",
+      desc: "Check-in & check-out GPS dengan validasi geofence kantor serta pantau riwayat kehadiran.",
+      tag: "Kehadiran",
+      icon: IconClock,
+      show: can(me, "attendance.checkin") || can(me, "attendance.read"),
+    },
+    {
+      href: "/attendance/recap",
+      title: "Rekap & Export Absensi",
+      desc: "Rekap periode cut-off tanggal 21–20, anomali geofence, dan total jam pengali lembur PP 35/2021.",
+      tag: "Kehadiran",
+      icon: IconActivity,
+      show: can(me, "attendance.recap"),
+    },
+    {
       href: "/employees",
       title: isSelfEmp ? "Data Kepegawaian Saya" : empScope === "DIRECT_REPORTS" ? "Tim Saya" : "Direktori Karyawan",
       desc: isSelfEmp
@@ -54,7 +71,7 @@ export default async function DashboardPage() {
       desc: "Atur departemen, jabatan, lokasi kantor, koordinat GPS, dan radius geofence.",
       tag: "SDM",
       icon: IconBuilding,
-      show: can(me, "org.manage"),
+      show: can(me, "org.read") || can(me, "org.manage"),
     },
     {
       href: "/employees/import",

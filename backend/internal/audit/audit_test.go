@@ -30,4 +30,19 @@ func TestMaskPreservesSafeMetadataAndMasksSecrets(t *testing.T) {
 	if nested["national_id"] != "***" || nested["full_name"] != "Siti" {
 		t.Errorf("nested mask salah: %+v", nested)
 	}
+
+	// Bypass suffix dengan tipe/panjang nilai yang tidak aman tetap wajib disamarkan.
+	bypass := Mask(map[string]any{
+		"password_set": "RawSecretValue",
+		"token_last4":  "full-secret-token-value",
+		"secret_count": "not-a-number",
+		"recovery_set": true,
+		"token_count":  float64(3),
+	}).(map[string]any)
+	if bypass["password_set"] != "***" || bypass["token_last4"] != "***" || bypass["secret_count"] != "***" {
+		t.Fatalf("bypass suffix dengan nilai tidak aman harus disamarkan: %+v", bypass)
+	}
+	if bypass["recovery_set"] != true || bypass["token_count"] != float64(3) {
+		t.Fatalf("metadata valid bertipe benar harus dipertahankan: %+v", bypass)
+	}
 }

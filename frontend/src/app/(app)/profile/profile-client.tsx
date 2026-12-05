@@ -45,18 +45,35 @@ export function ProfileClient({ fullName, email, roleName, totpEnabled, requires
   const [showCur, setShowCur] = useState(false);
   const [showNext, setShowNext] = useState(false);
   const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null);
+  const [modalErr, setModalErr] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [passwordOpen, setPasswordOpen] = useState(false);
 
   useEffect(() => {
-    api<EmployeeDetail>("/employees/me")
+    const ctrl = new AbortController();
+    api<EmployeeDetail>("/employees/me", { signal: ctrl.signal })
       .then((res) => setEmp(res.data))
-      .catch(() => setEmp(null));
+      .catch((e) => {
+        if (e instanceof DOMException && e.name === "AbortError") return;
+        setEmp(null);
+      });
+    return () => ctrl.abort();
   }, []);
+
+  function closePasswordModal() {
+    if (busy) return;
+    setPasswordOpen(false);
+    setCurrent("");
+    setNext("");
+    setShowCur(false);
+    setShowNext(false);
+    setModalErr(null);
+  }
 
   async function submit(e: React.FormEvent) {
     e.preventDefault();
     setBusy(true);
+    setModalErr(null);
     setMsg(null);
     try {
       await api("/auth/me/password", {
@@ -66,12 +83,13 @@ export function ProfileClient({ fullName, email, roleName, totpEnabled, requires
       setMsg({ ok: true, text: "Password berhasil diubah. Sesi di perangkat lain telah dikeluarkan." });
       setCurrent("");
       setNext("");
+      setShowCur(false);
+      setShowNext(false);
       setPasswordOpen(false);
     } catch (err) {
-      setMsg({
-        ok: false,
-        text: err instanceof ApiError ? (err.details[0]?.issue ?? err.message) : "Gagal mengubah password.",
-      });
+      setModalErr(
+        err instanceof ApiError ? (err.details[0]?.issue ?? err.message) : "Gagal mengubah password.",
+      );
     } finally {
       setBusy(false);
     }
@@ -245,10 +263,10 @@ export function ProfileClient({ fullName, email, roleName, totpEnabled, requires
         eyebrow="Keamanan akun"
         title="Ubah password"
         description="Sesi di perangkat lain akan dikeluarkan setelah password berhasil diubah."
-        onClose={() => !busy && setPasswordOpen(false)}
+        onClose={closePasswordModal}
         footer={
           <>
-            <button type="button" className="btn-secondary" disabled={busy} onClick={() => setPasswordOpen(false)}>
+            <button type="button" className="btn-secondary" disabled={busy} onClick={closePasswordModal}>
               Batal
             </button>
             <button type="submit" form="password-form" className="btn-primary" disabled={busy || next.length < 10}>
@@ -314,7 +332,7 @@ export function ProfileClient({ fullName, email, roleName, totpEnabled, requires
             </div>
             <p className="field-hint">Minimal 10 karakter: huruf besar, huruf kecil, dan angka/simbol.</p>
           </div>
-          <FormError message={msg && !msg.ok ? msg.text : null} />
+          <FormError message={modalErr} />
         </form>
       </Modal>
     </div>

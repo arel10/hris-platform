@@ -29,19 +29,22 @@ type Repository interface {
 	// Users
 	FindUserByEmail(ctx context.Context, email string) (*User, error)
 	FindUserByID(ctx context.Context, id uuid.UUID) (*User, error)
-	UnlockUser(ctx context.Context, id uuid.UUID) error
+	FindUserByIDForUpdate(ctx context.Context, id uuid.UUID) (*User, error)
+	UnlockUser(ctx context.Context, id uuid.UUID) (bool, error)
 	MarkLoginSuccess(ctx context.Context, id uuid.UUID) error
 	IncrementFailedAttempts(ctx context.Context, id uuid.UUID) (int, error)
 	LockUserUntil(ctx context.Context, id uuid.UUID, until time.Time) error
+	BumpTokenVersion(ctx context.Context, id uuid.UUID) (int, error)
 
 	// 2FA TOTP & Recovery
-	UpdateTOTPSecret(ctx context.Context, id uuid.UUID, secretEnc []byte) error
-	EnableTOTP(ctx context.Context, id uuid.UUID, lastStep int64, recoveryHashJSON []byte) error
-	UpdateTOTPLastStep(ctx context.Context, id uuid.UUID, step int64) error
+	UpdateTOTPSecret(ctx context.Context, id uuid.UUID, secretEnc []byte) (bool, error)
+	EnableTOTP(ctx context.Context, id uuid.UUID, lastStep int64, recoveryHashJSON []byte) (bool, error)
+	UpdateTOTPLastStep(ctx context.Context, id uuid.UUID, step int64) (bool, error)
 	SwapRecoveryCodes(ctx context.Context, id uuid.UUID, oldRaw, newRaw []byte) (bool, error)
 
 	// Activation, Password & Bootstrap
-	ActivateUserByToken(ctx context.Context, tokenHash, passwordHash string) (userID uuid.UUID, requires2FA bool, err error)
+	HasValidActivationToken(ctx context.Context, tokenHash string) (bool, error)
+	ActivateUserByToken(ctx context.Context, tokenHash, passwordHash string) (userID uuid.UUID, requires2FA bool, tokenVersion int, err error)
 	SetActivationToken(ctx context.Context, id uuid.UUID, tokenHash string, expiresAt time.Time) (bool, error)
 	UpdatePasswordHash(ctx context.Context, id uuid.UUID, passwordHash string) error
 	CountUsers(ctx context.Context) (int, error)
@@ -50,7 +53,9 @@ type Repository interface {
 	// Refresh Tokens / Sessions
 	InsertRefreshToken(ctx context.Context, in NewRefreshTokenInput) error
 	FindRefreshTokenByHash(ctx context.Context, tokenHash string) (*RefreshToken, error)
+	FindRefreshTokenByHashForUpdate(ctx context.Context, tokenHash string) (*RefreshToken, error)
 	RevokeRefreshTokenByID(ctx context.Context, id uuid.UUID) (bool, error)
 	RevokeRefreshTokenFamily(ctx context.Context, familyID uuid.UUID) error
 	RevokeAllUserTokens(ctx context.Context, userID uuid.UUID) error
+	PruneExpiredRefreshTokens(ctx context.Context) (int64, error)
 }

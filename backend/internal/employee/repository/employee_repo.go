@@ -151,7 +151,7 @@ func scopedWhere(scope rbac.ResolvedScope, f domain.Filter) (string, []any) {
 	if s := strings.TrimSpace(f.Search); s != "" {
 		args = append(args, "%"+strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`).Replace(s)+"%")
 		n := len(args)
-		conds = append(conds, fmt.Sprintf("(e.full_name ILIKE $%d OR e.employee_code ILIKE $%d OR u.email ILIKE $%d)", n, n, n))
+		conds = append(conds, fmt.Sprintf(`(e.full_name ILIKE $%d ESCAPE '\' OR e.employee_code ILIKE $%d ESCAPE '\' OR u.email ILIKE $%d ESCAPE '\')`, n, n, n))
 	}
 	if f.NationalIDHash != "" {
 		add("e.national_id_hash = $%d", f.NationalIDHash)
@@ -182,10 +182,16 @@ func scanListItem(row interface{ Scan(...any) error }) (domain.ListItem, error) 
 	return i, err
 }
 
+// countFrom hanya melakukan JOIN yang dipakai pada klausa WHERE (menghindari 4 LEFT JOIN lookup yang tidak perlu).
+const countFrom = `
+	FROM employees e
+	JOIN users u ON u.id = e.user_id
+	LEFT JOIN employee_employments ee ON ee.employee_id = e.id AND ee.is_current`
+
 func (r *Postgres) List(ctx context.Context, scope rbac.ResolvedScope, f domain.Filter, p httpx.PageRequest) (domain.PageResult[domain.ListItem], error) {
 	where, args := scopedWhere(scope, f)
 	var total int
-	if err := r.q.QueryRow(ctx, `SELECT COUNT(*)`+listFrom+where, args...).Scan(&total); err != nil {
+	if err := r.q.QueryRow(ctx, `SELECT COUNT(*)`+countFrom+where, args...).Scan(&total); err != nil {
 		return domain.PageResult[domain.ListItem]{}, err
 	}
 	args = append(args, p.PerPage, p.Offset())
@@ -250,6 +256,26 @@ func (r *Postgres) Get(ctx context.Context, scope rbac.ResolvedScope, id uuid.UU
 	}
 	d.Employment = emp
 	return &d, nil
+}
+
+func (r *Postgres) ExistsScoped(ctx context.Context, scope rbac.ResolvedScope, id uuid.UUID) (bool, error) {
+	cond, args := scope.SQLCondition("e.id", 2)
+	args = append([]any{id}, args...)
+	var ok bool
+	err := r.q.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM employees e WHERE e.id = $1 AND `+cond+`)`, args...).Scan(&ok)
+	return ok, err
+}
+
+func (r *Postgres) LockEmployeeForUpdate(ctx context.Context, id uuid.UUID) (uuid.UUID, string, string, error) {
+	var userID uuid.UUID
+	var roleCode, disabledReason string
+	err := r.q.QueryRow(ctx, `
+		SELECT e.user_id, r.code, u.disabled_reason
+		FROM employees e
+		JOIN users u ON u.id = e.user_id
+		JOIN roles r ON r.id = u.role_id
+		WHERE e.id = $1 FOR UPDATE OF e, u`, id).Scan(&userID, &roleCode, &disabledReason)
+	return userID, roleCode, disabledReason, mapErr(err)
 }
 
 func (r *Postgres) EmployeeIDByUser(ctx context.Context, userID uuid.UUID) (uuid.UUID, error) {
@@ -356,6 +382,11 @@ func (r *Postgres) CloseCurrentEmployment(ctx context.Context, employeeID uuid.U
 }
 
 func (r *Postgres) ManagerWouldCycle(ctx context.Context, employeeID, managerID uuid.UUID) (bool, error) {
+	// Advisory lock transaksional menserialisasi perubahan hierarki atasan agar dua mutasi paralel tidak membentuk siklus A <-> B.
+	const mgrHierarchyLockID int64 = 727274011
+	if _, err := r.q.Exec(ctx, `SELECT pg_advisory_xact_lock($1)`, mgrHierarchyLockID); err != nil {
+		return false, err
+	}
 	var cycle bool
 	err := r.q.QueryRow(ctx, `
 		WITH RECURSIVE chain AS (
@@ -378,10 +409,21 @@ func (r *Postgres) SetStatus(ctx context.Context, id uuid.UUID, status string, r
 func (r *Postgres) SetUserAccess(ctx context.Context, userID uuid.UUID, disable bool) error {
 	var err error
 	if disable {
-		_, err = r.q.Exec(ctx, `UPDATE users SET status='DISABLED', updated_at=NOW() WHERE id=$1`, userID)
+		_, err = r.q.Exec(ctx, `
+			UPDATE users
+			SET status='DISABLED',
+			    disabled_reason = CASE WHEN disabled_reason = 'ADMIN' THEN 'ADMIN' ELSE 'OFFBOARDING' END,
+			    token_version = token_version + 1,
+			    updated_at = NOW()
+			WHERE id = $1`, userID)
 	} else {
-		_, err = r.q.Exec(ctx, `UPDATE users SET status = CASE WHEN password_hash IS NULL THEN 'PENDING_ACTIVATION' ELSE 'ACTIVE' END,
-			failed_login_attempts=0, locked_until=NULL, updated_at=NOW() WHERE id=$1 AND status='DISABLED'`, userID)
+		// Hanya aktifkan kembali akun yang dinonaktifkan karena OFFBOARDING (jangan membangkitkan suspensi ADMIN).
+		_, err = r.q.Exec(ctx, `
+			UPDATE users
+			SET status = CASE WHEN password_hash IS NULL THEN 'PENDING_ACTIVATION' ELSE 'ACTIVE' END,
+			    disabled_reason = '',
+			    failed_login_attempts = 0, locked_until = NULL, updated_at = NOW()
+			WHERE id = $1 AND status = 'DISABLED' AND disabled_reason = 'OFFBOARDING'`, userID)
 	}
 	return err
 }

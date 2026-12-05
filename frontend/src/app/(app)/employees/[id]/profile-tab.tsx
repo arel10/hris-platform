@@ -216,10 +216,22 @@ export function ProfileTab({ employee, updateScope, isSelf, onUpdated }: Props) 
             : "Ubah identitas dan kontak karyawan. Perubahan tercatat di Audit Log."
         }
         icon={<IconPencil size={17} />}
-        onClose={() => setEditing(false)}
+        onClose={() => {
+          if (busy) return;
+          setEditing(false);
+          setForm((f) => ({ ...f, national_id: "" }));
+        }}
         footer={
           <>
-            <button type="button" className="btn-secondary" onClick={() => setEditing(false)}>
+            <button
+              type="button"
+              className="btn-secondary"
+              disabled={busy}
+              onClick={() => {
+                setEditing(false);
+                setForm((f) => ({ ...f, national_id: "" }));
+              }}
+            >
               Batal
             </button>
             <button type="submit" form="profile-edit-form" className="btn-primary" disabled={busy}>

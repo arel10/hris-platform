@@ -20,60 +20,83 @@ import (
 )
 
 func (s *Service) Verify2FA(ctx context.Context, userID uuid.UUID, code string) (*domain.LoginResult, *domain.SessionTokens, error) {
-	u, err := s.repo.FindUserByID(ctx, userID)
-	if err != nil {
-		return nil, nil, httpx.ErrUnauthorized
-	}
-	if u.Status == "LOCKED" && u.LockedUntil != nil && u.LockedUntil.After(time.Now()) {
-		return nil, nil, errLocked
-	}
-	if u.Status != "ACTIVE" || !u.TOTPEnabled || u.TOTPSecret == nil {
-		return nil, nil, httpx.ErrUnauthorized
-	}
-
 	code = strings.TrimSpace(code)
-	usedRecovery := false
-	if isSixDigits(code) {
-		secret, err := s.cipher.Decrypt(u.TOTPSecret, u.ID[:])
+	var (
+		tokens       *domain.SessionTokens
+		usedRecovery bool
+		failReason   string
+	)
+	err := s.repo.WithTx(ctx, func(tx domain.Repository) error {
+		u, err := tx.FindUserByIDForUpdate(ctx, userID)
 		if err != nil {
-			return nil, nil, err
+			return httpx.ErrUnauthorized
 		}
-		step, ok := checkTOTP(string(secret), code, u.TOTPLastStep)
-		if !ok {
-			if err := s.registerFailure(ctx, u.ID, "wrong_totp"); err != nil {
-				return nil, nil, err
+		if u.Status != "ACTIVE" || !u.TOTPEnabled || u.TOTPSecret == nil {
+			return httpx.ErrUnauthorized
+		}
+
+		if isSixDigits(code) {
+			secret, err := s.cipher.Decrypt(u.TOTPSecret, u.ID[:])
+			if err != nil {
+				return err
 			}
-			return nil, nil, errBadCode
+			step, ok := checkTOTP(string(secret), code, u.TOTPLastStep)
+			if !ok {
+				failReason = "wrong_totp"
+				return errBadCode
+			}
+			// Atomic CAS mencegah replay kode TOTP pada request konkuren.
+			updated, err := tx.UpdateTOTPLastStep(ctx, u.ID, step)
+			if err != nil {
+				return err
+			}
+			if !updated {
+				failReason = "wrong_totp"
+				return errBadCode
+			}
+		} else {
+			ok, err := s.consumeRecoveryCode(ctx, tx, u, normalizeRecovery(code))
+			if err != nil {
+				return err
+			}
+			if !ok {
+				failReason = "wrong_recovery_code"
+				return errBadCode
+			}
+			usedRecovery = true
 		}
-		if err := s.repo.UpdateTOTPLastStep(ctx, u.ID, step); err != nil {
-			return nil, nil, err
+
+		if err := tx.MarkLoginSuccess(ctx, u.ID); err != nil {
+			return err
 		}
-	} else {
-		ok, err := s.consumeRecoveryCode(ctx, u, normalizeRecovery(code))
+		tokens, err = s.startSession(ctx, tx, u.ID, security.StageFull, u.TokenVersion, nil)
 		if err != nil {
-			return nil, nil, err
+			return err
 		}
-		if !ok {
-			if err := s.registerFailure(ctx, u.ID, "wrong_recovery_code"); err != nil {
-				return nil, nil, err
+		if err := tx.LogAudit(ctx, audit.Entry{
+			ActorUserID: &u.ID, Action: "LOGIN_SUCCESS", EntityType: "USER", EntityID: &u.ID,
+			Severity: audit.SeverityInfo, NewValues: map[string]any{"stage": "full", "two_factor": true},
+		}); err != nil {
+			return err
+		}
+		if usedRecovery {
+			return tx.LogAudit(ctx, audit.Entry{
+				ActorUserID: &u.ID, Action: "RECOVERY_CODE_USED", EntityType: "USER", EntityID: &u.ID,
+				Severity: audit.SeverityHigh,
+			})
+		}
+		return nil
+	})
+	if err != nil {
+		if failReason != "" {
+			if ferr := s.registerFailure(ctx, userID, failReason); ferr != nil {
+				return nil, nil, ferr
 			}
-			return nil, nil, errBadCode
 		}
-		usedRecovery = true
+		return nil, nil, err
 	}
 
-	if err := s.repo.MarkLoginSuccess(ctx, u.ID); err != nil {
-		return nil, nil, err
-	}
-	tokens, err := s.startSession(ctx, s.repo, u.ID, security.StageFull, nil)
-	if err != nil {
-		return nil, nil, err
-	}
-	s.logf(ctx, &u.ID, "LOGIN_SUCCESS", "USER", &u.ID, audit.SeverityInfo, map[string]any{"stage": "full", "two_factor": true})
-	if usedRecovery {
-		s.logf(ctx, &u.ID, "RECOVERY_CODE_USED", "USER", &u.ID, audit.SeverityHigh, nil)
-	}
-	me, err := s.me(ctx, u.ID, security.StageFull)
+	me, err := s.me(ctx, userID, security.StageFull)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -102,53 +125,70 @@ func (s *Service) Setup2FA(ctx context.Context, p *rbac.Principal) (*domain.Setu
 	if err != nil {
 		return nil, err
 	}
-	if err := s.repo.UpdateTOTPSecret(ctx, u.ID, enc); err != nil {
+	updated, err := s.repo.UpdateTOTPSecret(ctx, u.ID, enc)
+	if err != nil {
 		return nil, err
+	}
+	if !updated {
+		return nil, httpx.NewError(http.StatusConflict, "2FA_ALREADY_ENABLED", "2FA sudah aktif. Hubungi Super Admin untuk reset.")
 	}
 	s.logf(ctx, &u.ID, "2FA_SETUP_STARTED", "USER", &u.ID, audit.SeverityInfo, nil)
 	return &domain.Setup2FAResult{Secret: key.Secret(), OTPAuthURI: key.URL()}, nil
 }
 
 func (s *Service) Confirm2FA(ctx context.Context, p *rbac.Principal, code string) ([]string, *domain.SessionTokens, error) {
-	u, err := s.repo.FindUserByID(ctx, p.UserID)
-	if err != nil {
-		return nil, nil, err
-	}
-	if u.TOTPEnabled {
-		return nil, nil, httpx.NewError(http.StatusConflict, "2FA_ALREADY_ENABLED", "2FA sudah aktif.")
-	}
-	if u.TOTPSecret == nil {
-		return nil, nil, httpx.NewError(http.StatusBadRequest, "2FA_NOT_INITIATED", "Mulai setup 2FA terlebih dahulu.")
-	}
-	secret, err := s.cipher.Decrypt(u.TOTPSecret, u.ID[:])
-	if err != nil {
-		return nil, nil, err
-	}
-	step, ok := checkTOTP(string(secret), strings.TrimSpace(code), 0)
-	if !ok {
-		return nil, nil, errBadCode
-	}
-	codes := make([]string, domain.RecoveryCodeCount)
-	hashes := make([]string, domain.RecoveryCodeCount)
-	for i := range codes {
-		c, err := security.NewRecoveryCode()
+	var (
+		codes  []string
+		tokens *domain.SessionTokens
+	)
+	err := s.repo.WithTx(ctx, func(tx domain.Repository) error {
+		u, err := tx.FindUserByIDForUpdate(ctx, p.UserID)
 		if err != nil {
-			return nil, nil, err
-		}
-		codes[i], hashes[i] = c, security.HashToken(c)
-	}
-	hb, _ := json.Marshal(hashes)
-	var tokens *domain.SessionTokens
-	err = s.repo.WithTx(ctx, func(tx domain.Repository) error {
-		if err := tx.EnableTOTP(ctx, u.ID, step, hb); err != nil {
 			return err
 		}
-		// Sesi lama (stage setup) dicabut dan diganti sesi penuh dalam 1 transaksi atomik.
+		if u.TOTPEnabled {
+			return httpx.NewError(http.StatusConflict, "2FA_ALREADY_ENABLED", "2FA sudah aktif.")
+		}
+		if u.TOTPSecret == nil {
+			return httpx.NewError(http.StatusBadRequest, "2FA_NOT_INITIATED", "Mulai setup 2FA terlebih dahulu.")
+		}
+		secret, err := s.cipher.Decrypt(u.TOTPSecret, u.ID[:])
+		if err != nil {
+			return err
+		}
+		step, ok := checkTOTP(string(secret), strings.TrimSpace(code), 0)
+		if !ok {
+			return errBadCode
+		}
+		codes = make([]string, domain.RecoveryCodeCount)
+		hashes := make([]string, domain.RecoveryCodeCount)
+		for i := range codes {
+			c, err := security.NewRecoveryCode()
+			if err != nil {
+				return err
+			}
+			codes[i], hashes[i] = c, security.HashToken(c)
+		}
+		hb, err := json.Marshal(hashes)
+		if err != nil {
+			return err
+		}
+		enabled, err := tx.EnableTOTP(ctx, u.ID, step, hb)
+		if err != nil {
+			return err
+		}
+		if !enabled {
+			return httpx.NewError(http.StatusConflict, "2FA_ALREADY_ENABLED", "2FA sudah aktif.")
+		}
+		// Sesi lama (stage setup) dicabut & token_version dinaikkan dalam 1 transaksi atomik.
+		newVer, err := tx.BumpTokenVersion(ctx, u.ID)
+		if err != nil {
+			return err
+		}
 		if err := tx.RevokeAllUserTokens(ctx, u.ID); err != nil {
 			return err
 		}
-		var err error
-		tokens, err = s.startSession(ctx, tx, u.ID, security.StageFull, nil)
+		tokens, err = s.startSession(ctx, tx, u.ID, security.StageFull, newVer, nil)
 		if err != nil {
 			return err
 		}
@@ -163,7 +203,7 @@ func (s *Service) Confirm2FA(ctx context.Context, p *rbac.Principal, code string
 	return codes, tokens, nil
 }
 
-func (s *Service) consumeRecoveryCode(ctx context.Context, u *domain.User, code string) (bool, error) {
+func (s *Service) consumeRecoveryCode(ctx context.Context, repo domain.Repository, u *domain.User, code string) (bool, error) {
 	if len(u.Recovery) == 0 || code == "" {
 		return false, nil
 	}
@@ -176,7 +216,7 @@ func (s *Service) consumeRecoveryCode(ctx context.Context, u *domain.User, code 
 		if subtle.ConstantTimeCompare([]byte(existing), []byte(h)) == 1 {
 			rest := append(append([]string{}, hashes[:i]...), hashes[i+1:]...)
 			b, _ := json.Marshal(rest)
-			return s.repo.SwapRecoveryCodes(ctx, u.ID, u.Recovery, b)
+			return repo.SwapRecoveryCodes(ctx, u.ID, u.Recovery, b)
 		}
 	}
 	return false, nil

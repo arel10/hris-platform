@@ -1,10 +1,14 @@
 package httpx
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"log/slog"
 	"net/http"
+	"net/netip"
 	"runtime/debug"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -19,13 +23,68 @@ func Chain(h http.Handler, mws ...Middleware) http.Handler {
 	return h
 }
 
-// RequestContext mengisi request id, IP, dan user agent.
+// statusWriter melacak apakah header sudah ditulis agar Recover tidak merusak respons parsial
+// sekaligus memungkinkan middleware AccessLog mencatat status HTTP.
+type statusWriter struct {
+	http.ResponseWriter
+	status  int
+	written bool
+}
+
+func (sw *statusWriter) WriteHeader(code int) {
+	if !sw.written {
+		sw.status = code
+		sw.written = true
+	}
+	sw.ResponseWriter.WriteHeader(code)
+}
+
+func (sw *statusWriter) Write(p []byte) (int, error) {
+	if !sw.written {
+		sw.status = http.StatusOK
+		sw.written = true
+	}
+	return sw.ResponseWriter.Write(p)
+}
+
+func (sw *statusWriter) Unwrap() http.ResponseWriter { return sw.ResponseWriter }
+
+// RequestContext mengisi request id, IP, dan user agent dengan default loopback proxy.
 func RequestContext() Middleware {
+	return RequestContextWithProxies(defaultTrustedProxies)
+}
+
+// RequestContextWithProxies mengisi RequestInfo menggunakan daftar TRUSTED_PROXIES eksplisit.
+func RequestContextWithProxies(trusted []netip.Prefix) Middleware {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			ri := RequestInfo{RequestID: newRequestID(), IP: ClientIP(r), UserAgent: r.UserAgent()}
+			ua := r.UserAgent()
+			if len(ua) > 512 {
+				ua = ua[:512]
+			}
+			ri := RequestInfo{RequestID: newRequestID(), IP: ClientIPWithProxies(r, trusted), UserAgent: ua}
 			w.Header().Set("X-Request-Id", ri.RequestID)
 			next.ServeHTTP(w, r.WithContext(WithRequestInfo(r.Context(), ri)))
+		})
+	}
+}
+
+// AccessLog mencatat metrik request HTTP terstruktur tanpa menyertakan query sensitif.
+func AccessLog() Middleware {
+	return func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			start := time.Now()
+			sw := &statusWriter{ResponseWriter: w, status: http.StatusOK}
+			next.ServeHTTP(sw, r)
+			ri := InfoFrom(r.Context())
+			slog.Info("http_request",
+				"request_id", ri.RequestID,
+				"method", r.Method,
+				"path", r.URL.Path,
+				"status", sw.status,
+				"duration_ms", time.Since(start).Milliseconds(),
+				"ip", ri.IP,
+			)
 		})
 	}
 }
@@ -33,18 +92,30 @@ func RequestContext() Middleware {
 func Recover() Middleware {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			sw := &statusWriter{ResponseWriter: w, status: http.StatusOK}
 			defer func() {
 				if rec := recover(); rec != nil {
-					slog.Error("panic", "panic", rec, "stack", string(debug.Stack()))
-					Fail(w, r, ErrInternal)
+					ri := InfoFrom(r.Context())
+					slog.Error("panic",
+						"panic", rec,
+						"request_id", ri.RequestID,
+						"method", r.Method,
+						"path", r.URL.Path,
+						"stack", string(debug.Stack()),
+					)
+					if !sw.written {
+						Fail(sw, r, ErrInternal)
+					}
 				}
 			}()
-			next.ServeHTTP(w, r)
+			next.ServeHTTP(sw, r)
 		})
 	}
 }
 
-func SecurityHeaders() Middleware {
+// SecurityHeaders menambahkan header keamanan standar; HSTS hanya dikirim bila enableHSTS=true (HTTPS).
+func SecurityHeaders(enableHSTS ...bool) Middleware {
+	hsts := len(enableHSTS) > 0 && enableHSTS[0]
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			h := w.Header()
@@ -52,7 +123,9 @@ func SecurityHeaders() Middleware {
 			h.Set("X-Frame-Options", "DENY")
 			h.Set("Referrer-Policy", "no-referrer")
 			h.Set("Content-Security-Policy", "default-src 'none'; frame-ancestors 'none'")
-			h.Set("Strict-Transport-Security", "max-age=63072000; includeSubDomains")
+			if hsts {
+				h.Set("Strict-Transport-Security", "max-age=63072000; includeSubDomains")
+			}
 			next.ServeHTTP(w, r)
 		})
 	}
@@ -72,12 +145,13 @@ func OriginCheck(allowed []string) Middleware {
 						for _, a := range allowed {
 							if strings.HasPrefix(ref, a+"/") || ref == a {
 								origin = a
+								break
 							}
 						}
 					}
 				}
 				bad := origin != "" && !slices.Contains(allowed, origin)
-				if origin == "" && r.Header.Get("Sec-Fetch-Site") == "cross-site" {
+				if sfs := r.Header.Get("Sec-Fetch-Site"); sfs != "" && sfs != "same-origin" && sfs != "none" {
 					bad = true
 				}
 				if bad {
@@ -145,8 +219,36 @@ func (rl *RateLimiter) evictExpired(now time.Time) {
 	}
 }
 
+func normalizeRateKey(key string) string {
+	if len(key) <= 128 {
+		return key
+	}
+	sum := sha256.Sum256([]byte(key))
+	return "sha256:" + hex.EncodeToString(sum[:])
+}
+
+func (rl *RateLimiter) evictOldest() {
+	var oldestKey string
+	var oldestReset time.Time
+	first := true
+	for k, b := range rl.hits {
+		if first || b.reset.Before(oldestReset) {
+			oldestKey = k
+			oldestReset = b.reset
+			first = false
+		}
+	}
+	if !first {
+		delete(rl.hits, oldestKey)
+	}
+}
+
+// Window mengembalikan durasi window limiter untuk header Retry-After.
+func (rl *RateLimiter) Window() time.Duration { return rl.window }
+
 // Allow mengembalikan false jika kunci melebihi batas pada window berjalan.
 func (rl *RateLimiter) Allow(key string) bool {
+	key = normalizeRateKey(key)
 	rl.mu.Lock()
 	defer rl.mu.Unlock()
 	now := time.Now()
@@ -154,9 +256,9 @@ func (rl *RateLimiter) Allow(key string) bool {
 	if !ok || now.After(b.reset) {
 		if !ok && len(rl.hits) >= maxRateLimitEntries {
 			rl.evictExpired(now)
-			// Jika tetap penuh (serangan distribusi masif), fail-closed untuk mencegah OOM.
+			// Jika tetap penuh (serangan distribusi masif), buang entri tertua agar user sah tidak terkunci global.
 			if len(rl.hits) >= maxRateLimitEntries {
-				return false
+				rl.evictOldest()
 			}
 		}
 		b = &bucket{reset: now.Add(rl.window)}
@@ -169,10 +271,11 @@ func (rl *RateLimiter) Allow(key string) bool {
 var ErrTooMany = NewError(http.StatusTooManyRequests, "RATE_LIMITED", "Terlalu banyak percobaan. Coba lagi beberapa saat lagi.")
 
 func RateLimitByIP(rl *RateLimiter) Middleware {
+	retryAfter := strconv.Itoa(max(1, int(rl.window.Seconds())))
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			if !rl.Allow(InfoFrom(r.Context()).IP) {
-				w.Header().Set("Retry-After", "60")
+				w.Header().Set("Retry-After", retryAfter)
 				Fail(w, r, ErrTooMany)
 				return
 			}

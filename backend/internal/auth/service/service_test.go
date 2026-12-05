@@ -21,6 +21,7 @@ import (
 // fakeRepo membuktikan bahwa auth/service independen dari HTTP maupun pgx.
 type fakeRepo struct {
 	users          map[uuid.UUID]*domain.User
+	attempts       map[uuid.UUID]int
 	tokens         map[string]*domain.RefreshToken
 	revokedFamily  []uuid.UUID
 	revokedAllUser []uuid.UUID
@@ -28,7 +29,11 @@ type fakeRepo struct {
 }
 
 func newFakeRepo() *fakeRepo {
-	return &fakeRepo{users: map[uuid.UUID]*domain.User{}, tokens: map[string]*domain.RefreshToken{}}
+	return &fakeRepo{
+		users:    map[uuid.UUID]*domain.User{},
+		attempts: map[uuid.UUID]int{},
+		tokens:   map[string]*domain.RefreshToken{},
+	}
 }
 
 func (f *fakeRepo) WithTx(_ context.Context, fn func(domain.Repository) error) error { return fn(f) }
@@ -53,40 +58,75 @@ func (f *fakeRepo) FindUserByID(_ context.Context, id uuid.UUID) (*domain.User, 
 	cp := *u
 	return &cp, nil
 }
-func (f *fakeRepo) UnlockUser(_ context.Context, id uuid.UUID) error {
-	f.users[id].Status, f.users[id].Attempts, f.users[id].LockedUntil = "ACTIVE", 0, nil
-	return nil
+func (f *fakeRepo) FindUserByIDForUpdate(ctx context.Context, id uuid.UUID) (*domain.User, error) {
+	return f.FindUserByID(ctx, id)
+}
+func (f *fakeRepo) UnlockUser(_ context.Context, id uuid.UUID) (bool, error) {
+	u, ok := f.users[id]
+	if !ok || u.Status != "LOCKED" {
+		return false, nil
+	}
+	u.Status, u.LockedUntil = "ACTIVE", nil
+	f.attempts[id] = 0
+	return true, nil
 }
 func (f *fakeRepo) MarkLoginSuccess(_ context.Context, id uuid.UUID) error {
-	f.users[id].Attempts = 0
+	f.attempts[id] = 0
 	return nil
 }
 func (f *fakeRepo) IncrementFailedAttempts(_ context.Context, id uuid.UUID) (int, error) {
-	f.users[id].Attempts++
-	return f.users[id].Attempts, nil
+	u, ok := f.users[id]
+	if !ok || u.Status != "ACTIVE" {
+		return 0, domain.ErrNotFound
+	}
+	f.attempts[id]++
+	return f.attempts[id], nil
 }
 func (f *fakeRepo) LockUserUntil(_ context.Context, id uuid.UUID, until time.Time) error {
-	f.users[id].Status, f.users[id].LockedUntil = "LOCKED", &until
+	if u, ok := f.users[id]; ok && u.Status == "ACTIVE" {
+		u.Status, u.LockedUntil = "LOCKED", &until
+	}
 	return nil
 }
-func (f *fakeRepo) UpdateTOTPSecret(_ context.Context, id uuid.UUID, enc []byte) error {
-	f.users[id].TOTPSecret = enc
-	return nil
+func (f *fakeRepo) BumpTokenVersion(_ context.Context, id uuid.UUID) (int, error) {
+	u, ok := f.users[id]
+	if !ok {
+		return 0, domain.ErrNotFound
+	}
+	u.TokenVersion++
+	return u.TokenVersion, nil
 }
-func (f *fakeRepo) EnableTOTP(_ context.Context, id uuid.UUID, step int64, rec []byte) error {
-	f.users[id].TOTPEnabled, f.users[id].TOTPLastStep, f.users[id].Recovery = true, step, rec
-	return nil
+func (f *fakeRepo) UpdateTOTPSecret(_ context.Context, id uuid.UUID, enc []byte) (bool, error) {
+	u, ok := f.users[id]
+	if !ok || u.TOTPEnabled {
+		return false, nil
+	}
+	u.TOTPSecret = enc
+	return true, nil
 }
-func (f *fakeRepo) UpdateTOTPLastStep(_ context.Context, id uuid.UUID, step int64) error {
-	f.users[id].TOTPLastStep = step
-	return nil
+func (f *fakeRepo) EnableTOTP(_ context.Context, id uuid.UUID, step int64, rec []byte) (bool, error) {
+	u, ok := f.users[id]
+	if !ok || u.TOTPEnabled {
+		return false, nil
+	}
+	u.TOTPEnabled, u.TOTPLastStep, u.Recovery = true, step, rec
+	return true, nil
+}
+func (f *fakeRepo) UpdateTOTPLastStep(_ context.Context, id uuid.UUID, step int64) (bool, error) {
+	u, ok := f.users[id]
+	if !ok || u.TOTPLastStep >= step {
+		return false, nil
+	}
+	u.TOTPLastStep = step
+	return true, nil
 }
 func (f *fakeRepo) SwapRecoveryCodes(_ context.Context, id uuid.UUID, _, newRaw []byte) (bool, error) {
 	f.users[id].Recovery = newRaw
 	return true, nil
 }
-func (f *fakeRepo) ActivateUserByToken(context.Context, string, string) (uuid.UUID, bool, error) {
-	return uuid.Nil, false, domain.ErrNotFound
+func (f *fakeRepo) HasValidActivationToken(context.Context, string) (bool, error) { return false, nil }
+func (f *fakeRepo) ActivateUserByToken(context.Context, string, string) (uuid.UUID, bool, int, error) {
+	return uuid.Nil, false, 0, domain.ErrNotFound
 }
 func (f *fakeRepo) SetActivationToken(context.Context, uuid.UUID, string, time.Time) (bool, error) {
 	return true, nil
@@ -111,6 +151,9 @@ func (f *fakeRepo) FindRefreshTokenByHash(_ context.Context, hash string) (*doma
 	cp := *rt
 	return &cp, nil
 }
+func (f *fakeRepo) FindRefreshTokenByHashForUpdate(ctx context.Context, hash string) (*domain.RefreshToken, error) {
+	return f.FindRefreshTokenByHash(ctx, hash)
+}
 func (f *fakeRepo) RevokeRefreshTokenByID(_ context.Context, id uuid.UUID) (bool, error) {
 	now := time.Now()
 	for _, rt := range f.tokens {
@@ -129,6 +172,7 @@ func (f *fakeRepo) RevokeAllUserTokens(_ context.Context, uid uuid.UUID) error {
 	f.revokedAllUser = append(f.revokedAllUser, uid)
 	return nil
 }
+func (f *fakeRepo) PruneExpiredRefreshTokens(context.Context) (int64, error) { return 0, nil }
 
 type fakeLoader struct{}
 

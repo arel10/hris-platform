@@ -4,6 +4,7 @@ import Link from "next/link";
 import { useSearchParams } from "next/navigation";
 import { useCallback, useEffect, useState } from "react";
 import { api, ApiError, type Scope } from "@/lib/api";
+import { localDateISO } from "@/lib/date";
 import { FormError } from "@/components/auth-shell";
 import { Modal } from "@/components/modal";
 import { Alert, Avatar, InfoField } from "@/components/ui";
@@ -88,21 +89,24 @@ export function EmployeeDetailClient({
     }
   }
 
-  const load = useCallback(async () => {
+  const load = useCallback(async (signal?: AbortSignal) => {
     setLoading(true);
     try {
-      const { data } = await api<EmployeeDetail>(`/employees/${employeeId}`);
+      const { data } = await api<EmployeeDetail>(`/employees/${employeeId}`, { signal });
       setEmp(data);
       setError(null);
     } catch (e) {
+      if (e instanceof DOMException && e.name === "AbortError") return;
       setError(e instanceof ApiError ? e.message : "Gagal memuat data karyawan.");
     } finally {
-      setLoading(false);
+      if (!signal?.aborted) setLoading(false);
     }
   }, [employeeId]);
 
   useEffect(() => {
-    load();
+    const ctrl = new AbortController();
+    load(ctrl.signal);
+    return () => ctrl.abort();
   }, [load]);
 
   async function submitStatus(e: React.FormEvent) {
@@ -242,7 +246,7 @@ export function EmployeeDetailClient({
                 onClick={() => {
                   setStatusForm({
                     status: emp.employment_status,
-                    resign_date: emp.resign_date ?? new Date().toISOString().slice(0, 10),
+                    resign_date: emp.resign_date ?? localDateISO(),
                     reason: "",
                   });
                   setStatusErr(null);
@@ -325,10 +329,10 @@ export function EmployeeDetailClient({
         title="Ubah status kepegawaian"
         description="Status RESIGNED, TERMINATED, atau RETIRED akan langsung menonaktifkan akun login dan mencabut seluruh sesi aktif."
         icon={<IconSliders size={17} />}
-        onClose={() => setStatusModal(false)}
+        onClose={() => !statusBusy && setStatusModal(false)}
         footer={
           <>
-            <button type="button" className="btn-secondary" onClick={() => setStatusModal(false)}>
+            <button type="button" className="btn-secondary" disabled={statusBusy} onClick={() => setStatusModal(false)}>
               Batal
             </button>
             <button

@@ -3,9 +3,9 @@
 import Link from "next/link";
 import { useState } from "react";
 import { apiDownload, apiForm, ApiError } from "@/lib/api";
-import { FormError } from "@/components/auth-shell";
 import { Alert, PageHeader } from "@/components/ui";
 import {
+  IconArrowLeft,
   IconArrowRight,
   IconCheckCircle,
   IconDownload,
@@ -74,7 +74,7 @@ export function ImportClient() {
         description="Validasi seluruh baris melalui pratinjau (dry-run) sebelum menyimpan secara atomik dan mengirim email aktivasi otomatis."
         actions={
           <Link href="/employees" className="btn-secondary btn-sm">
-            <IconArrowLeftInline />
+            <IconArrowLeft size={15} />
             Kembali ke daftar
           </Link>
         }
@@ -299,13 +299,5 @@ function Stat({ label, value, tone = "neutral" }: { label: string; value: number
       </dt>
       <dd className={`mt-2 font-mono text-2xl font-semibold tabular-nums ${color}`}>{value}</dd>
     </div>
-  );
-}
-
-function IconArrowLeftInline() {
-  return (
-    <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-      <path d="M19.5 12h-15M10.5 6l-6 6 6 6" />
-    </svg>
   );
 }

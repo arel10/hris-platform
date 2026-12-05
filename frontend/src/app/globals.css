@@ -29,31 +29,13 @@
   --color-accent: #059669;
   --color-accent-soft: #ecfdf5;
   --color-accent-line: #a7f3d0;
-
-  /* Dark editorial surfaces */
   --color-mint: #10b981;
-  --color-inv-bg: #111214;
-  --color-inv-surface: #1a1c20;
-  --color-inv-muted: #a1a1aa;
 
   --shadow-card: 0 1px 2px 0 rgb(24 24 27 / 0.035), 0 4px 16px -6px rgb(24 24 27 / 0.04);
   --shadow-pop: 0 20px 48px -18px rgb(24 24 27 / 0.22), 0 4px 12px -4px rgb(24 24 27 / 0.06);
 }
 
 :root {
-  --bg-canvas: #f9fafb;
-  --bg-surface: #ffffff;
-  --bg-subtle: #f4f4f5;
-  --border-default: #e4e4e7;
-  --border-strong: #d4d4d8;
-  --text-primary: #18181b;
-  --text-secondary: #52525b;
-  --text-muted: #a1a1aa;
-  --brand-primary: #18181b;
-  --brand-primary-hover: #27272a;
-  --brand-soft: #f4f4f5;
-  --accent-primary: #059669;
-
   --ease-ui: cubic-bezier(0.2, 0.8, 0.2, 1);
   --ease-enter: cubic-bezier(0.22, 1, 0.36, 1);
 }
@@ -134,10 +116,6 @@
 
 .enter-up {
   animation: enter-up 460ms var(--ease-enter) both;
-}
-
-.enter-up-delay {
-  animation: enter-up 460ms var(--ease-enter) 80ms both;
 }
 
 .animate-modal {
@@ -280,14 +258,6 @@
   @apply bg-ink text-white shadow-xs hover:text-white;
 }
 
-@utility nav-item {
-  @apply flex items-center gap-2.5 rounded-xl px-3 py-2.5 text-[13.5px] font-medium text-muted transition-colors hover:bg-subtle hover:text-ink;
-}
-
-@utility nav-item-active {
-  @apply bg-ink text-white hover:bg-ink hover:text-white;
-}
-
 @utility icon-tile {
   @apply inline-grid h-10 w-10 shrink-0 place-items-center rounded-xl border border-line bg-subtle text-ink;
 }
@@ -312,7 +282,7 @@
   }
 
   .table-stack tr {
-    border-bottom: 1px solid var(--border-default);
+    border-bottom: 1px solid var(--color-line);
     padding: 0.9rem 1rem;
   }
 
@@ -337,7 +307,7 @@
     font-size: 11px;
     font-weight: 500;
     line-height: 1.5;
-    color: var(--text-muted);
+    color: var(--color-faint);
     text-transform: uppercase;
     letter-spacing: 0.03em;
   }
@@ -369,7 +339,6 @@ code {
   }
 
   .enter-up,
-  .enter-up-delay,
   .animate-modal,
   .animate-fade,
   .skeleton {

@@ -4,6 +4,8 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+
+	"hris/internal/rbac"
 )
 
 // PageResult membungkus hasil query berpaginasi dari layer repository/service.
@@ -36,4 +38,6 @@ type AuditFilter struct {
 	From                   *time.Time
 	To                     *time.Time
 	ExcludeSecurityDomains bool
+	ExcludeEmployeePII     bool
+	EmployeeScope          *rbac.ResolvedScope
 }

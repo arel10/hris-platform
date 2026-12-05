@@ -130,6 +130,9 @@ func TestPhase1DoD(t *testing.T) {
 	if dbURL == "" {
 		t.Skip("TEST_DATABASE_URL tidak di-set")
 	}
+	if !strings.Contains(strings.ToLower(dbURL), "test") {
+		t.Fatalf("TEST_DATABASE_URL harus menunjuk database test (*test*) agar tidak menghapus schema non-test")
+	}
 	ctx := context.Background()
 	pool, err := store.Connect(ctx, dbURL)
 	if err != nil {

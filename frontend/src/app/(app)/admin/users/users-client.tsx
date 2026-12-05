@@ -9,7 +9,6 @@ import {
   IconCheckCircle,
   IconKey,
   IconMail,
-  IconPlus,
   IconRefresh,
   IconShield,
   IconUserPlus,
@@ -64,39 +63,50 @@ export function UsersClient({ selfId }: { selfId: string }) {
   const [createOpen, setCreateOpen] = useState(false);
   const [modal, setModal] = useState<ModalState>({ type: "none" });
   const [error, setError] = useState<string | null>(null);
-  const [info, setInfo] = useState<string | null>(null);
+  const [info, setInfo] = useState<{ text: string; tone: "success" | "warning" } | null>(null);
   const [busy, setBusy] = useState(false);
   const [loading, setLoading] = useState(true);
 
-  const loadUsers = useCallback(async () => {
+  const loadUsers = useCallback(async (signal?: AbortSignal) => {
     setLoading(true);
     try {
-      const u = await api<User[]>(`/system/users?page=${page}&per_page=20`);
+      const u = await api<User[]>(`/system/users?page=${page}&per_page=20`, { signal });
       setUsers(u.data);
       setPages(Number(u.meta.total_pages) || 1);
       setTotal(Number(u.meta.total_items) || u.data.length);
     } finally {
-      setLoading(false);
+      if (!signal?.aborted) setLoading(false);
     }
   }, [page]);
 
   useEffect(() => {
-    api<Role[]>("/system/roles")
+    const ctrl = new AbortController();
+    api<Role[]>("/system/roles", { signal: ctrl.signal })
       .then((r) => setRoles(r.data))
-      .catch((e) => setError(e instanceof ApiError ? e.message : "Gagal memuat daftar role."));
+      .catch((e) => {
+        if (e instanceof DOMException && e.name === "AbortError") return;
+        setError(e instanceof ApiError ? e.message : "Gagal memuat daftar role.");
+      });
+    return () => ctrl.abort();
   }, []);
 
   useEffect(() => {
-    loadUsers().catch((e) => setError(e instanceof ApiError ? e.message : "Gagal memuat pengguna."));
+    const ctrl = new AbortController();
+    loadUsers(ctrl.signal).catch((e) => {
+      if (e instanceof DOMException && e.name === "AbortError") return;
+      setError(e instanceof ApiError ? e.message : "Gagal memuat pengguna.");
+    });
+    return () => ctrl.abort();
   }, [loadUsers]);
 
-  async function run(fn: () => Promise<string | void>) {
+  async function run(fn: () => Promise<string | { text: string; tone: "success" | "warning" } | void>) {
     setBusy(true);
     setError(null);
     setInfo(null);
     try {
       const m = await fn();
-      if (m) setInfo(m);
+      if (typeof m === "string") setInfo({ text: m, tone: "success" });
+      else if (m) setInfo(m);
       setModal({ type: "none" });
       await loadUsers();
     } catch (e) {
@@ -117,8 +127,11 @@ export function UsersClient({ selfId }: { selfId: string }) {
       setCreateOpen(false);
       setPage(1);
       return data.activation_email_sent
-        ? "Pengguna dibuat. Email aktivasi dikirim."
-        : "Pengguna dibuat, tetapi email aktivasi gagal dikirim. Gunakan 'Kirim ulang aktivasi'.";
+        ? { tone: "success" as const, text: "Pengguna dibuat. Email aktivasi dikirim." }
+        : {
+            tone: "warning" as const,
+            text: "Pengguna dibuat, tetapi email aktivasi gagal dikirim. Gunakan 'Kirim aktivasi' setelah SMTP siap.",
+          };
     });
   };
 
@@ -171,7 +184,11 @@ export function UsersClient({ selfId }: { selfId: string }) {
         }
       />
 
-      {info && <Alert tone="success" title="Berhasil" onClose={() => setInfo(null)}>{info}</Alert>}
+      {info && (
+        <Alert tone={info.tone} title={info.tone === "warning" ? "Perhatian" : "Berhasil"} onClose={() => setInfo(null)}>
+          {info.text}
+        </Alert>
+      )}
       {error && <Alert tone="danger" title="Terjadi kesalahan" onClose={() => setError(null)}>{error}</Alert>}
 
       <section className="table-shell">
@@ -245,8 +262,16 @@ export function UsersClient({ selfId }: { selfId: string }) {
                             disabled={busy}
                             onClick={() =>
                               run(async () => {
-                                await api(`/system/users/${u.id}/resend-activation`, { method: "POST" });
-                                return "Email aktivasi dikirim ulang.";
+                                const { data } = await api<{ activation_email_sent?: boolean }>(
+                                  `/system/users/${u.id}/resend-activation`,
+                                  { method: "POST" },
+                                );
+                                return data?.activation_email_sent === false
+                                  ? {
+                                      tone: "warning" as const,
+                                      text: "Token aktivasi baru dibuat, tetapi pengiriman email gagal. Cek konfigurasi SMTP.",
+                                    }
+                                  : { tone: "success" as const, text: "Email aktivasi dikirim ulang." };
                               })
                             }
                           >

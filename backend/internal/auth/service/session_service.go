@@ -2,6 +2,8 @@ package service
 
 import (
 	"context"
+	"errors"
+	"log/slog"
 	"time"
 
 	"github.com/google/uuid"
@@ -12,9 +14,9 @@ import (
 	"hris/internal/security"
 )
 
-// startSession menerbitkan access token + refresh token (family baru atau lanjutan rotasi).
-func (s *Service) startSession(ctx context.Context, repo domain.Repository, userID uuid.UUID, stage security.Stage, family *uuid.UUID) (*domain.SessionTokens, error) {
-	access, err := s.jwt.Issue(userID, stage, security.AccessTTL)
+// startSession menerbitkan access token (berversi) + refresh token (family baru atau lanjutan rotasi).
+func (s *Service) startSession(ctx context.Context, repo domain.Repository, userID uuid.UUID, stage security.Stage, tokenVersion int, family *uuid.UUID) (*domain.SessionTokens, error) {
+	access, err := s.jwt.IssueVersioned(userID, stage, security.AccessTTL, tokenVersion)
 	if err != nil {
 		return nil, err
 	}
@@ -27,7 +29,10 @@ func (s *Service) startSession(ctx context.Context, repo domain.Repository, user
 		fam = *family
 	}
 	ri := httpx.InfoFrom(ctx)
-	id, _ := uuid.NewV7()
+	id, err := uuid.NewV7()
+	if err != nil {
+		return nil, err
+	}
 	err = repo.InsertRefreshToken(ctx, domain.NewRefreshTokenInput{
 		ID:        id,
 		UserID:    userID,
@@ -48,38 +53,81 @@ func (s *Service) Refresh(ctx context.Context, raw string) (*domain.MeDTO, *doma
 		return nil, nil, httpx.ErrUnauthorized
 	}
 	clear := &domain.SessionTokens{ClearAll: true}
-	rt, err := s.repo.FindRefreshTokenByHash(ctx, security.HashToken(raw))
+	tokenHash := security.HashToken(raw)
+
+	var (
+		userID        uuid.UUID
+		stage         security.Stage
+		tokens        *domain.SessionTokens
+		clearRequired bool
+		reuseDetected bool
+		reuseFamilyID uuid.UUID
+	)
+
+	err := s.repo.WithTx(ctx, func(tx domain.Repository) error {
+		// FOR UPDATE menserialisasi rotasi paralel sehingga replay konkuren tetap terdeteksi sebagai token reuse.
+		rt, err := tx.FindRefreshTokenByHashForUpdate(ctx, tokenHash)
+		if errors.Is(err, domain.ErrNotFound) {
+			clearRequired = true
+			return httpx.ErrUnauthorized
+		}
+		if err != nil {
+			return err
+		}
+		if rt.RevokedAt != nil {
+			// Token reuse: cabut seluruh keluarga sesi secara atomik.
+			if err := tx.RevokeRefreshTokenFamily(ctx, rt.FamilyID); err != nil {
+				return err
+			}
+			reuseDetected = true
+			reuseFamilyID = rt.FamilyID
+			userID = rt.UserID
+			clearRequired = true
+			return nil
+		}
+		if time.Now().After(rt.ExpiresAt) {
+			clearRequired = true
+			return httpx.ErrUnauthorized
+		}
+		ok, err := tx.RevokeRefreshTokenByID(ctx, rt.ID)
+		if err != nil {
+			return err
+		}
+		if !ok {
+			if err := tx.RevokeRefreshTokenFamily(ctx, rt.FamilyID); err != nil {
+				return err
+			}
+			reuseDetected = true
+			reuseFamilyID = rt.FamilyID
+			userID = rt.UserID
+			clearRequired = true
+			return nil
+		}
+		u, err := tx.FindUserByID(ctx, rt.UserID)
+		if err != nil || u.Status != "ACTIVE" {
+			clearRequired = true
+			return httpx.ErrUnauthorized
+		}
+		userID = rt.UserID
+		stage = u.Stage()
+		tokens, err = s.startSession(ctx, tx, rt.UserID, stage, u.TokenVersion, &rt.FamilyID)
+		return err
+	})
+	if reuseDetected {
+		s.logf(ctx, &userID, "REFRESH_TOKEN_REUSE_DETECTED", "USER", &userID, audit.SeverityHigh, map[string]any{"family_id": reuseFamilyID})
+		return nil, clear, httpx.ErrUnauthorized
+	}
 	if err != nil {
-		return nil, clear, httpx.ErrUnauthorized
+		if clearRequired {
+			return nil, clear, err
+		}
+		return nil, nil, err
 	}
-	if rt.RevokedAt != nil {
-		// Token reuse: cabut seluruh keluarga sesi.
-		_ = s.repo.RevokeRefreshTokenFamily(ctx, rt.FamilyID)
-		s.logf(ctx, &rt.UserID, "REFRESH_TOKEN_REUSE_DETECTED", "USER", &rt.UserID, audit.SeverityHigh, map[string]any{"family_id": rt.FamilyID})
-		return nil, clear, httpx.ErrUnauthorized
-	}
-	if time.Now().After(rt.ExpiresAt) {
-		return nil, clear, httpx.ErrUnauthorized
-	}
-	// Rotasi atomik: hanya satu request yang berhasil me-revoke token ini.
-	ok, err := s.repo.RevokeRefreshTokenByID(ctx, rt.ID)
+	me, err := s.me(ctx, userID, stage)
 	if err != nil {
 		return nil, nil, err
 	}
-	if !ok {
-		return nil, clear, httpx.ErrUnauthorized
-	}
-	u, err := s.repo.FindUserByID(ctx, rt.UserID)
-	if err != nil || u.Status != "ACTIVE" {
-		return nil, clear, httpx.ErrUnauthorized
-	}
-	stage := u.Stage()
-	tokens, err := s.startSession(ctx, s.repo, rt.UserID, stage, &rt.FamilyID)
-	if err != nil {
-		return nil, nil, err
-	}
-	me, err := s.me(ctx, rt.UserID, stage)
-	return &me, tokens, err
+	return &me, tokens, nil
 }
 
 func (s *Service) Logout(ctx context.Context, raw string) *domain.SessionTokens {
@@ -91,7 +139,18 @@ func (s *Service) Logout(ctx context.Context, raw string) *domain.SessionTokens 
 	if err != nil {
 		return clear
 	}
-	_ = s.repo.RevokeRefreshTokenFamily(ctx, rt.FamilyID)
+	if err := s.repo.RevokeRefreshTokenFamily(ctx, rt.FamilyID); err != nil {
+		slog.Error("gagal mencabut family refresh token saat logout", "err", err, "user_id", rt.UserID)
+	}
+	// Naikkan token_version agar access JWT yang masih aktif (maks 15 menit) langsung tidak berlaku.
+	if _, err := s.repo.BumpTokenVersion(ctx, rt.UserID); err != nil {
+		slog.Error("gagal menaikkan token_version saat logout", "err", err, "user_id", rt.UserID)
+	}
 	s.logf(ctx, &rt.UserID, "LOGOUT", "USER", &rt.UserID, audit.SeverityInfo, nil)
 	return clear
+}
+
+// PruneExpiredTokens membersihkan baris refresh_tokens yang sudah lama kedaluwarsa.
+func (s *Service) PruneExpiredTokens(ctx context.Context) (int64, error) {
+	return s.repo.PruneExpiredRefreshTokens(ctx)
 }

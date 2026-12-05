@@ -13,41 +13,56 @@ import (
 
 // Handler menerjemahkan request HTTP menjadi pemanggilan Service auth dan mengelola cookie HttpOnly.
 type Handler struct {
-	svc          *service.Service
-	mw           *rbac.Middleware
-	loginIPLimit *httpx.RateLimiter
-	emailLimit   *httpx.RateLimiter
-	cookieDomain string
-	cookieSecure bool
+	svc           *service.Service
+	mw            *rbac.Middleware
+	loginIPLimit  *httpx.RateLimiter
+	emailLimit    *httpx.RateLimiter
+	refreshLimit  *httpx.RateLimiter
+	passwordLimit *httpx.RateLimiter
+	cookieDomain  string
+	cookieSecure  bool
 }
 
-func New(svc *service.Service, mw *rbac.Middleware, loginIP, email *httpx.RateLimiter, cookieDomain string, cookieSecure bool) *Handler {
+func New(svc *service.Service, mw *rbac.Middleware, loginIP, email, refreshLim, passwordLim *httpx.RateLimiter, cookieDomain string, cookieSecure bool) *Handler {
 	return &Handler{
-		svc:          svc,
-		mw:           mw,
-		loginIPLimit: loginIP,
-		emailLimit:   email,
-		cookieDomain: cookieDomain,
-		cookieSecure: cookieSecure,
+		svc:           svc,
+		mw:            mw,
+		loginIPLimit:  loginIP,
+		emailLimit:    email,
+		refreshLimit:  refreshLim,
+		passwordLimit: passwordLim,
+		cookieDomain:  cookieDomain,
+		cookieSecure:  cookieSecure,
+	}
+}
+
+// Close menghentikan seluruh ticker goroutine rate limiter agar tidak bocor saat shutdown/test.
+func (h *Handler) Close() {
+	for _, rl := range []*httpx.RateLimiter{h.loginIPLimit, h.emailLimit, h.refreshLimit, h.passwordLimit} {
+		if rl != nil {
+			rl.Stop()
+		}
 	}
 }
 
 // Register memasang rute /auth/* pada mux (prefix /api/v1 sudah ditangani pemanggil).
 func (h *Handler) Register(mux *http.ServeMux) {
 	ipLimited := httpx.RateLimitByIP(h.loginIPLimit)
+	refreshLimited := httpx.RateLimitByIP(h.refreshLimit)
+	pwLimited := httpx.RateLimitByIP(h.passwordLimit)
 	full := h.mw.Authenticate(security.StageFull)
 	setupOrFull := h.mw.Authenticate(security.StageSetup2FA, security.StageFull)
 	pending := h.mw.Authenticate(security.StagePending2FA)
 
 	mux.Handle("POST /auth/login", ipLimited(http.HandlerFunc(h.login)))
 	mux.Handle("POST /auth/2fa/verify", ipLimited(pending(http.HandlerFunc(h.verify2FA))))
-	mux.Handle("POST /auth/2fa/setup", setupOrFull(http.HandlerFunc(h.setup2FA)))
+	mux.Handle("POST /auth/2fa/setup", ipLimited(setupOrFull(http.HandlerFunc(h.setup2FA))))
 	mux.Handle("POST /auth/2fa/confirm", ipLimited(setupOrFull(http.HandlerFunc(h.confirm2FA))))
 	mux.Handle("POST /auth/activate", ipLimited(http.HandlerFunc(h.activate)))
-	mux.Handle("POST /auth/refresh", http.HandlerFunc(h.refresh))
+	mux.Handle("POST /auth/refresh", refreshLimited(http.HandlerFunc(h.refresh)))
 	mux.Handle("POST /auth/logout", http.HandlerFunc(h.logout))
 	mux.Handle("GET /auth/me", setupOrFull(http.HandlerFunc(h.me)))
-	mux.Handle("PATCH /auth/me/password", full(http.HandlerFunc(h.changePassword)))
+	mux.Handle("PATCH /auth/me/password", pwLimited(full(http.HandlerFunc(h.changePassword))))
 }
 
 func (h *Handler) login(w http.ResponseWriter, r *http.Request) {
@@ -60,11 +75,13 @@ func (h *Handler) login(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	in.Email = strings.ToLower(strings.TrimSpace(in.Email))
-	if in.Email == "" || in.Password == "" {
-		httpx.Fail(w, r, httpx.Validation(httpx.Detail{Field: "email", Issue: "Email dan password wajib diisi"}))
+	if in.Email == "" || in.Password == "" || len(in.Email) > 254 || len(in.Password) > security.MaxPasswordBytes {
+		httpx.Fail(w, r, httpx.Validation(httpx.Detail{Field: "email", Issue: "Email atau password tidak valid"}))
 		return
 	}
-	if !h.emailLimit.Allow(in.Email) {
+	// Gabungkan IP + hash email agar serangan dari IP asing tidak memblokir user sah secara global.
+	rateKey := httpx.InfoFrom(r.Context()).IP + "|" + security.HashToken(in.Email)
+	if !h.emailLimit.Allow(rateKey) {
 		w.Header().Set("Retry-After", "900")
 		httpx.Fail(w, r, httpx.ErrTooMany)
 		return
@@ -151,11 +168,14 @@ func (h *Handler) refresh(w http.ResponseWriter, r *http.Request) {
 		raw = c.Value
 	}
 	me, tokens, err := h.svc.Refresh(r.Context(), raw)
-	h.applyTokens(w, tokens)
 	if err != nil {
+		if tokens != nil && tokens.ClearAll {
+			h.applyTokens(w, tokens)
+		}
 		httpx.Fail(w, r, err)
 		return
 	}
+	h.applyTokens(w, tokens)
 	httpx.JSON(w, r, http.StatusOK, me)
 }
 

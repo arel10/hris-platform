@@ -49,6 +49,19 @@ func (f *fakeRepo) GetRole(_ context.Context, id uuid.UUID) (*domain.Role, error
 	}
 	return &r, nil
 }
+func (f *fakeRepo) GetRoleCode(_ context.Context, id uuid.UUID) (string, error) {
+	r, ok := f.roles[id]
+	if !ok {
+		return "", domain.ErrNotFound
+	}
+	return r.Code, nil
+}
+func (f *fakeRepo) LockRoleForUpdate(_ context.Context, id uuid.UUID) error {
+	if _, ok := f.roles[id]; !ok {
+		return domain.ErrNotFound
+	}
+	return nil
+}
 func (f *fakeRepo) CreateRole(_ context.Context, id uuid.UUID, in domain.RoleInput) error {
 	if f.errOnCreate != nil {
 		return f.errOnCreate
@@ -85,25 +98,50 @@ func (f *fakeRepo) GetUserBasic(_ context.Context, id uuid.UUID) (*domain.UserBa
 	}
 	return &u, nil
 }
-func (f *fakeRepo) GetUserStatusForUpdate(_ context.Context, id uuid.UUID) (string, error) {
+func (f *fakeRepo) GetUserStatusForUpdate(_ context.Context, id uuid.UUID) (string, string, error) {
 	u, ok := f.users[id]
 	if !ok {
-		return "", domain.ErrNotFound
+		return "", "", domain.ErrNotFound
 	}
-	return u.Status, nil
+	rc := "EMPLOYEE"
+	if rid, ok := f.userRoles[id]; ok {
+		if r, ok := f.roles[rid]; ok {
+			rc = r.Code
+		}
+	}
+	return u.Status, rc, nil
 }
-func (f *fakeRepo) GetUserRoleForUpdate(_ context.Context, id uuid.UUID) (uuid.UUID, error) {
+func (f *fakeRepo) GetUserRoleForUpdate(_ context.Context, id uuid.UUID) (uuid.UUID, string, error) {
 	rid, ok := f.userRoles[id]
 	if !ok {
-		return uuid.Nil, domain.ErrNotFound
+		return uuid.Nil, "", domain.ErrNotFound
 	}
-	return rid, nil
+	rc := "EMPLOYEE"
+	if r, ok := f.roles[rid]; ok {
+		rc = r.Code
+	}
+	return rid, rc, nil
+}
+func (f *fakeRepo) CountActiveSuperAdmins(_ context.Context) (int, error) {
+	n := 0
+	for uid, u := range f.users {
+		if u.Status != domain.UserStatusActive {
+			continue
+		}
+		if rid, ok := f.userRoles[uid]; ok {
+			if r, ok := f.roles[rid]; ok && r.Code == domain.RoleCodeSuperAdmin {
+				n++
+			}
+		}
+	}
+	return n, nil
 }
 func (f *fakeRepo) CreateUser(_ context.Context, id uuid.UUID, in domain.CreateUserInput) error {
 	if f.errOnCreate != nil {
 		return f.errOnCreate
 	}
-	f.users[id] = domain.UserBasic{ID: id, Email: in.Email, FullName: in.FullName, Status: domain.UserStatusPending}
+	f.users[id] = domain.UserBasic{Email: in.Email, FullName: in.FullName, Status: domain.UserStatusPending}
+	f.userRoles[id] = in.RoleID
 	return nil
 }
 func (f *fakeRepo) ResetUser2FA(_ context.Context, id uuid.UUID) error {
@@ -169,7 +207,7 @@ func TestRoleBusinessRules(t *testing.T) {
 
 	superID := uuid.New()
 	repo.roles[superID] = domain.Role{ID: superID, Code: domain.RoleCodeSuperAdmin, Name: "Super Admin", IsSystem: true}
-	_, err := svc.UpdateRole(ctx, actor, superID, domain.RoleInput{Name: "Super Admin Edited"})
+	_, err := svc.UpdateRole(ctx, actor, domain.RoleCodeSuperAdmin, superID, domain.RoleInput{Name: "Super Admin Edited"})
 	expectAPIStatus(t, err, http.StatusForbidden, "ROLE_IMMUTABLE")
 
 	err = svc.DeleteRole(ctx, actor, superID)
@@ -180,8 +218,16 @@ func TestRoleBusinessRules(t *testing.T) {
 	err = svc.DeleteRole(ctx, actor, usedID)
 	expectAPIStatus(t, err, http.StatusConflict, "ROLE_IN_USE")
 
+	// Non-Super Admin dilarang membuat role dengan izin system.manage (anti privilege escalation).
+	_, err = svc.CreateRole(ctx, actor, "CUSTOM_ADMIN", domain.RoleInput{
+		Code:        "ESCALATE",
+		Name:        "Escalate",
+		Permissions: []domain.Grant{{Code: "system.manage", Scope: rbac.ScopeAll}},
+	})
+	expectAPIStatus(t, err, http.StatusForbidden, "PRIVILEGE_ESCALATION_FORBIDDEN")
+
 	repo.errOnPerms = &domain.UnknownPermissionError{Code: "nope.read"}
-	_, err = svc.CreateRole(ctx, actor, domain.RoleInput{
+	_, err = svc.CreateRole(ctx, actor, domain.RoleCodeSuperAdmin, domain.RoleInput{
 		Code:        "AUDITOR",
 		Name:        "Auditor",
 		Permissions: []domain.Grant{{Code: "nope.read", Scope: rbac.ScopeAll}},
@@ -198,12 +244,12 @@ func TestUserBusinessRules(t *testing.T) {
 	act := &fakeActivation{}
 	svc := New(repo, act)
 
-	expectAPIStatus(t, svc.Reset2FA(ctx, actor, actor, "Verifikasi manual"), http.StatusForbidden, "SELF_RESET_FORBIDDEN")
-	expectAPIStatus(t, svc.SetUserStatus(ctx, actor, actor, domain.UserStatusDisabled), http.StatusForbidden, "SELF_MODIFY_FORBIDDEN")
-	expectAPIStatus(t, svc.SetUserRole(ctx, actor, actor, roleID), http.StatusForbidden, "SELF_MODIFY_FORBIDDEN")
+	expectAPIStatus(t, svc.Reset2FA(ctx, actor, domain.RoleCodeSuperAdmin, actor, "Verifikasi manual"), http.StatusForbidden, "SELF_RESET_FORBIDDEN")
+	expectAPIStatus(t, svc.SetUserStatus(ctx, actor, domain.RoleCodeSuperAdmin, actor, domain.UserStatusDisabled), http.StatusForbidden, "SELF_MODIFY_FORBIDDEN")
+	expectAPIStatus(t, svc.SetUserRole(ctx, actor, domain.RoleCodeSuperAdmin, actor, roleID), http.StatusForbidden, "SELF_MODIFY_FORBIDDEN")
 
-	repo.users[target] = domain.UserBasic{ID: target, Email: "u@example.com", FullName: "User", Status: domain.UserStatusActive}
-	if err := svc.SetUserStatus(ctx, actor, target, domain.UserStatusDisabled); err != nil {
+	repo.users[target] = domain.UserBasic{Email: "u@example.com", FullName: "User", Status: domain.UserStatusActive}
+	if err := svc.SetUserStatus(ctx, actor, domain.RoleCodeSuperAdmin, target, domain.UserStatusDisabled); err != nil {
 		t.Fatal(err)
 	}
 	if len(repo.revokedUsers) != 1 || repo.revokedUsers[0] != target {
@@ -213,11 +259,17 @@ func TestUserBusinessRules(t *testing.T) {
 		t.Fatalf("audit tidak sesuai: %+v", repo.audits)
 	}
 
-	_, err := svc.ListAuditLogs(ctx, rbac.ResolvedScope{Type: rbac.ScopeLimited}, domain.AuditFilter{}, httpx.PageRequest{Page: 1, PerPage: 20})
+	// Scope LIMITED untuk Finance/Manager (employee.read != ALL) mengecualikan domain keamanan & PII karyawan.
+	finActor := &rbac.Principal{UserID: actor, RoleCode: "FINANCE", Perms: map[string]rbac.Scope{"employee.read": rbac.ScopeLimited}}
+	_, err := svc.ListAuditLogs(ctx, finActor, rbac.ResolvedScope{Type: rbac.ScopeLimited}, domain.AuditFilter{}, httpx.PageRequest{Page: 1, PerPage: 20})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !repo.lastAuditQuery.ExcludeSecurityDomains {
-		t.Fatal("scope LIMITED harus mengecualikan domain keamanan")
+	if !repo.lastAuditQuery.ExcludeSecurityDomains || !repo.lastAuditQuery.ExcludeEmployeePII {
+		t.Fatal("scope LIMITED (non-HR) harus mengecualikan domain keamanan & PII karyawan")
 	}
+
+	// Scope tak dikenal (mis. SELF) ditolak fail-closed.
+	_, err = svc.ListAuditLogs(ctx, finActor, rbac.ResolvedScope{Type: rbac.ScopeSelf}, domain.AuditFilter{}, httpx.PageRequest{Page: 1, PerPage: 20})
+	expectAPIStatus(t, err, http.StatusForbidden, "FORBIDDEN")
 }

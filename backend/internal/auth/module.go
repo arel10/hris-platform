@@ -32,11 +32,20 @@ func New(pool *pgxpool.Pool, cfg *config.Config, jwt *security.JWTManager, ciphe
 	svc := service.New(repo, cfg, jwt, cipher, mail, loader)
 	h := handler.New(
 		svc, mw,
-		httpx.NewRateLimiter(30, time.Minute),    // per IP
-		httpx.NewRateLimiter(10, 15*time.Minute), // per email
+		httpx.NewRateLimiter(30, time.Minute),    // login/2fa/activate per IP
+		httpx.NewRateLimiter(10, 15*time.Minute), // login per (IP, email)
+		httpx.NewRateLimiter(60, time.Minute),    // refresh per IP
+		httpx.NewRateLimiter(10, 15*time.Minute), // change password per IP
 		cfg.CookieDomain, cfg.CookieSecure,
 	)
 	return &Module{Service: svc, Handler: h}
+}
+
+// Close menghentikan seluruh background goroutine rate limiter modul auth.
+func (m *Module) Close() {
+	if m != nil && m.Handler != nil {
+		m.Handler.Close()
+	}
 }
 
 // Register memasang seluruh rute /auth/* pada mux.

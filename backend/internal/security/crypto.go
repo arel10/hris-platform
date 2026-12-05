@@ -22,9 +22,21 @@ type Cipher struct {
 }
 
 func NewCipher(keys map[byte][]byte, current byte) (*Cipher, error) {
+	return NewCipherWithBlindKey(keys, current, nil)
+}
+
+// NewCipherWithBlindKey memisahkan kunci HMAC blind index dari ENCRYPTION_KEYS agar kunci AES
+// yang dikompromikan dapat dicabut tanpa merusak pencarian blind index.
+func NewCipherWithBlindKey(keys map[byte][]byte, current byte, explicitBlindKey []byte) (*Cipher, error) {
+	if current == 0 {
+		return nil, errors.New("versi kunci enkripsi aktif tidak valid (0)")
+	}
 	c := &Cipher{keys: map[byte]cipher.AEAD{}, current: current}
 	var lowest byte
 	for v, k := range keys {
+		if v == 0 {
+			return nil, errors.New("versi kunci enkripsi 0 tidak diizinkan")
+		}
 		if lowest == 0 || v < lowest {
 			lowest = v
 		}
@@ -38,15 +50,27 @@ func NewCipher(keys map[byte][]byte, current byte) (*Cipher, error) {
 		}
 		c.keys[v] = gcm
 	}
-	if lowest != 0 {
+	if _, ok := c.keys[current]; !ok {
+		return nil, errors.New("kunci enkripsi aktif tidak ditemukan")
+	}
+	if len(explicitBlindKey) > 0 {
+		if len(explicitBlindKey) != 32 {
+			return nil, errors.New("blind index key harus 32 byte")
+		}
+		c.blindKey = append([]byte(nil), explicitBlindKey...)
+	} else {
 		mac := hmac.New(sha256.New, keys[lowest])
 		mac.Write([]byte("hris:blind-index:v1"))
 		c.blindKey = mac.Sum(nil)
 	}
-	if _, ok := c.keys[current]; !ok {
-		return nil, errors.New("kunci enkripsi aktif tidak ditemukan")
-	}
 	return c, nil
+}
+
+// AAD membentuk Additional Authenticated Data terstandar dari ID entitas dan nama field.
+func AAD(entityID [16]byte, field string) []byte {
+	out := make([]byte, 0, len(entityID)+len(field))
+	out = append(out, entityID[:]...)
+	return append(out, field...)
 }
 
 // BlindIndex menghasilkan HMAC-SHA256 (hex) deterministik untuk pencarian/cek duplikasi tanpa dekripsi.

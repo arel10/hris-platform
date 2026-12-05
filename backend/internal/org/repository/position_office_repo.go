@@ -29,7 +29,7 @@ func (r *Postgres) ListPositions(ctx context.Context, f domain.ListFilter, pg ht
 		return domain.PageResult[domain.Position]{}, err
 	}
 	args = append(args, pg.PerPage, pg.Offset())
-	rows, err := r.q.Query(ctx, posSelect+where+fmt.Sprintf(` ORDER BY p.title LIMIT $%d OFFSET $%d`, len(args)-1, len(args)), args...)
+	rows, err := r.q.Query(ctx, posSelect+where+fmt.Sprintf(` ORDER BY p.title, p.id LIMIT $%d OFFSET $%d`, len(args)-1, len(args)), args...)
 	if err != nil {
 		return domain.PageResult[domain.Position]{}, err
 	}
@@ -95,7 +95,7 @@ func (r *Postgres) ListOfficeLocations(ctx context.Context, f domain.ListFilter,
 		return domain.PageResult[domain.OfficeLocation]{}, err
 	}
 	args = append(args, pg.PerPage, pg.Offset())
-	rows, err := r.q.Query(ctx, officeSelect+where+fmt.Sprintf(` ORDER BY o.name LIMIT $%d OFFSET $%d`, len(args)-1, len(args)), args...)
+	rows, err := r.q.Query(ctx, officeSelect+where+fmt.Sprintf(` ORDER BY o.name, o.id LIMIT $%d OFFSET $%d`, len(args)-1, len(args)), args...)
 	if err != nil {
 		return domain.PageResult[domain.OfficeLocation]{}, err
 	}

@@ -2,10 +2,12 @@ package domain
 
 import (
 	"errors"
+	"math"
 	"regexp"
 	"strings"
 	"time"
 	_ "time/tzdata" // zona waktu tertanam agar validasi timezone konsisten di semua OS
+	"unicode/utf8"
 
 	"github.com/google/uuid"
 
@@ -30,7 +32,7 @@ func normalizeCode(code string, details *[]httpx.Detail) string {
 
 func requireText(field, v string, max int, details *[]httpx.Detail) string {
 	v = strings.TrimSpace(v)
-	if v == "" || len(v) > max {
+	if n := utf8.RuneCountInString(v); n == 0 || n > max {
 		*details = append(*details, httpx.Detail{Field: field, Issue: "Wajib diisi (maks " + itoa(max) + " karakter)"})
 	}
 	return v
@@ -121,7 +123,7 @@ func (in *PositionInput) Validate(create bool) error {
 	}
 	in.Title = requireText("title", in.Title, 150, &d)
 	in.GradeLevel = strings.TrimSpace(in.GradeLevel)
-	if len(in.GradeLevel) > 30 {
+	if utf8.RuneCountInString(in.GradeLevel) > 30 {
 		d = append(d, httpx.Detail{Field: "grade_level", Issue: "Maks 30 karakter"})
 	}
 	return fail(d)
@@ -161,10 +163,13 @@ func (in *OfficeLocationInput) Validate(create bool) error {
 	}
 	in.Name = requireText("name", in.Name, 150, &d)
 	in.Address = strings.TrimSpace(in.Address)
-	if in.Latitude == nil || *in.Latitude < -90 || *in.Latitude > 90 {
+	if utf8.RuneCountInString(in.Address) > 500 {
+		d = append(d, httpx.Detail{Field: "address", Issue: "Alamat maksimal 500 karakter"})
+	}
+	if in.Latitude == nil || math.IsNaN(*in.Latitude) || math.IsInf(*in.Latitude, 0) || *in.Latitude < -90 || *in.Latitude > 90 {
 		d = append(d, httpx.Detail{Field: "latitude", Issue: "Latitude wajib, rentang -90 s.d. 90"})
 	}
-	if in.Longitude == nil || *in.Longitude < -180 || *in.Longitude > 180 {
+	if in.Longitude == nil || math.IsNaN(*in.Longitude) || math.IsInf(*in.Longitude, 0) || *in.Longitude < -180 || *in.Longitude > 180 {
 		d = append(d, httpx.Detail{Field: "longitude", Issue: "Longitude wajib, rentang -180 s.d. 180"})
 	}
 	if in.GeofenceRadiusMeters == nil {
@@ -178,7 +183,9 @@ func (in *OfficeLocationInput) Validate(create bool) error {
 	if in.Timezone == "" {
 		in.Timezone = "Asia/Jakarta"
 	}
-	if _, err := time.LoadLocation(in.Timezone); err != nil {
+	if strings.EqualFold(in.Timezone, "local") || len(in.Timezone) > 50 {
+		d = append(d, httpx.Detail{Field: "timezone", Issue: "Zona waktu IANA tidak valid"})
+	} else if _, err := time.LoadLocation(in.Timezone); err != nil {
 		d = append(d, httpx.Detail{Field: "timezone", Issue: "Zona waktu IANA tidak valid"})
 	}
 	return fail(d)

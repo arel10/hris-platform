@@ -33,26 +33,33 @@ func run() error {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
-	pool, err := store.Connect(ctx, cfg.DatabaseURL)
+	pool, err := store.ConnectWithPool(ctx, cfg.DatabaseURL, cfg.DBMinConns, cfg.DBMaxConns)
 	if err != nil {
 		return err
 	}
 	defer pool.Close()
 
-	if err := store.Migrate(ctx, pool, migrations.FS); err != nil {
-		return err
-	}
-	if err := rbac.Seed(ctx, pool); err != nil {
-		return err
-	}
-	app, err := server.New(cfg, pool)
-	if err != nil {
+	var app *server.App
+	if err := store.WithStartupLock(ctx, pool, func() error {
+		if err := store.Migrate(ctx, pool, migrations.FS); err != nil {
+			return err
+		}
+		if err := rbac.Seed(ctx, pool); err != nil {
+			return err
+		}
+		var err error
+		app, err = server.New(cfg, pool)
+		if err != nil {
+			return err
+		}
+		return app.Auth.BootstrapSuperAdmin(ctx)
+	}); err != nil {
+		if app != nil {
+			app.Close()
+		}
 		return err
 	}
 	defer app.Close()
-	if err := app.Auth.BootstrapSuperAdmin(ctx); err != nil {
-		return err
-	}
 
 	srv := &http.Server{
 		Addr:              cfg.HTTPAddr,

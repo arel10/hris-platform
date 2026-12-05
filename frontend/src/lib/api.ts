@@ -13,6 +13,20 @@ export class ApiError extends Error {
   }
 }
 
+// Endpoint autentikasi yang tidak boleh memicu auto-refresh 401 maupun redirect otomatis ke /login.
+const NO_REFRESH_PATHS = new Set([
+  "/auth/login",
+  "/auth/refresh",
+  "/auth/logout",
+  "/auth/activate",
+  "/auth/2fa/verify",
+]);
+
+function shouldAutoRefresh(path: string): boolean {
+  const clean = path.split("?")[0];
+  return !NO_REFRESH_PATHS.has(clean);
+}
+
 let refreshing: Promise<boolean> | null = null;
 
 // single-flight agar dua request paralel tidak memicu rotasi refresh token ganda (dianggap token reuse).
@@ -39,7 +53,7 @@ async function handleJsonResponse<T>(path: string, res: Response): Promise<{ dat
   const json = await res.json().catch(() => ({}));
   if (!res.ok) {
     const e = json?.error ?? {};
-    if (res.status === 401 && !path.startsWith("/auth/") && typeof window !== "undefined") {
+    if (res.status === 401 && shouldAutoRefresh(path) && typeof window !== "undefined") {
       window.location.href = "/login";
     }
     throw new ApiError(res.status, e.code ?? "ERROR", e.message ?? "Terjadi kesalahan.", e.details ?? []);
@@ -57,7 +71,7 @@ export async function api<T = unknown>(
     signal: opts.signal,
   };
   let res = await raw(path, init, true);
-  if (res.status === 401 && !path.startsWith("/auth/")) {
+  if (res.status === 401 && shouldAutoRefresh(path)) {
     if (await refreshSession()) res = await raw(path, init, true);
   }
   return handleJsonResponse<T>(path, res);
@@ -71,7 +85,7 @@ export async function apiForm<T = unknown>(
 ): Promise<{ data: T; meta: Meta }> {
   const init: RequestInit = { method: opts.method ?? "POST", body };
   let res = await raw(path, init, false);
-  if (res.status === 401 && !path.startsWith("/auth/")) {
+  if (res.status === 401 && shouldAutoRefresh(path)) {
     if (await refreshSession()) res = await raw(path, init, false);
   }
   return handleJsonResponse<T>(path, res);
@@ -81,7 +95,7 @@ export async function apiForm<T = unknown>(
 export async function apiDownload(path: string, fallbackFilename: string): Promise<void> {
   const init: RequestInit = { method: "GET" };
   let res = await raw(path, init, false);
-  if (res.status === 401 && !path.startsWith("/auth/")) {
+  if (res.status === 401 && shouldAutoRefresh(path)) {
     if (await refreshSession()) res = await raw(path, init, false);
   }
   if (!res.ok) {
@@ -89,8 +103,18 @@ export async function apiDownload(path: string, fallbackFilename: string): Promi
     return;
   }
   const cd = res.headers.get("Content-Disposition") ?? "";
-  const match = /filename="?([^";]+)"?/i.exec(cd);
-  const filename = match?.[1] ?? fallbackFilename;
+  const starMatch = /filename\*\s*=\s*UTF-8''([^;]+)/i.exec(cd);
+  const plainMatch = /filename="?([^";]+)"?/i.exec(cd);
+  let filename = fallbackFilename;
+  if (starMatch?.[1]) {
+    try {
+      filename = decodeURIComponent(starMatch[1]);
+    } catch {
+      filename = starMatch[1];
+    }
+  } else if (plainMatch?.[1]) {
+    filename = plainMatch[1];
+  }
   const blob = await res.blob();
   const url = URL.createObjectURL(blob);
   const a = document.createElement("a");
@@ -99,7 +123,7 @@ export async function apiDownload(path: string, fallbackFilename: string): Promi
   document.body.appendChild(a);
   a.click();
   a.remove();
-  setTimeout(() => URL.revokeObjectURL(url), 1000);
+  setTimeout(() => URL.revokeObjectURL(url), 10_000);
 }
 
 export async function logout() {

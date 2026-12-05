@@ -8,7 +8,6 @@ import { IconAlertTriangle } from "./icons";
 export function BrandMark({
   size = "md",
 }: {
-  inverted?: boolean;
   size?: "sm" | "md" | "lg";
 }) {
   const box = {

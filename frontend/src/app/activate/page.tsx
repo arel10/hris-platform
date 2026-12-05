@@ -1,6 +1,6 @@
 "use client";
 
-import { Suspense, useState } from "react";
+import { Suspense, useEffect, useState } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
 import Link from "next/link";
 import { api, ApiError } from "@/lib/api";
@@ -9,13 +9,24 @@ import { IconCheckCircle, IconLock, IconMail } from "@/components/icons";
 
 function ActivateForm() {
   const router = useRouter();
-  const token = useSearchParams().get("token") ?? "";
+  const searchParams = useSearchParams();
+  const [token, setToken] = useState(() => searchParams.get("token") ?? "");
   const [password, setPassword] = useState("");
   const [confirm, setConfirm] = useState("");
   const [accept, setAccept] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [done, setDone] = useState(false);
   const [busy, setBusy] = useState(false);
+
+  useEffect(() => {
+    const param = searchParams.get("token");
+    if (param) {
+      setToken(param);
+      if (typeof window !== "undefined") {
+        window.history.replaceState(null, "", "/activate");
+      }
+    }
+  }, [searchParams]);
 
   async function submit(e: React.FormEvent) {
     e.preventDefault();
@@ -27,6 +38,8 @@ function ActivateForm() {
         method: "POST",
         body: { token, new_password: password, accept_privacy: accept },
       });
+      setPassword("");
+      setConfirm("");
       if (data.requires_2fa_setup) {
         router.replace("/setup-2fa");
         router.refresh();

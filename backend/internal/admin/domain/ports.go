@@ -25,6 +25,8 @@ type Repository interface {
 	ListPermissions(ctx context.Context) ([]Permission, error)
 	ListRoles(ctx context.Context) ([]Role, error)
 	GetRole(ctx context.Context, id uuid.UUID) (*Role, error)
+	GetRoleCode(ctx context.Context, id uuid.UUID) (string, error)
+	LockRoleForUpdate(ctx context.Context, id uuid.UUID) error
 	CreateRole(ctx context.Context, id uuid.UUID, in RoleInput) error
 	UpdateRole(ctx context.Context, id uuid.UUID, name string, requires2FA bool) error
 	DeleteRole(ctx context.Context, id uuid.UUID) error
@@ -33,8 +35,9 @@ type Repository interface {
 	// Users & Sessions
 	ListUsers(ctx context.Context, page httpx.PageRequest) (PageResult[User], error)
 	GetUserBasic(ctx context.Context, id uuid.UUID) (*UserBasic, error)
-	GetUserStatusForUpdate(ctx context.Context, id uuid.UUID) (string, error)
-	GetUserRoleForUpdate(ctx context.Context, id uuid.UUID) (uuid.UUID, error)
+	GetUserStatusForUpdate(ctx context.Context, id uuid.UUID) (status string, roleCode string, err error)
+	GetUserRoleForUpdate(ctx context.Context, id uuid.UUID) (roleID uuid.UUID, roleCode string, err error)
+	CountActiveSuperAdmins(ctx context.Context) (int, error)
 	CreateUser(ctx context.Context, id uuid.UUID, in CreateUserInput) error
 	ResetUser2FA(ctx context.Context, id uuid.UUID) error
 	UpdateUserStatus(ctx context.Context, id uuid.UUID, status string) error

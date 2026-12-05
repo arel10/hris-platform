@@ -28,8 +28,14 @@ func New(svc *service.Service, mw *rbac.Middleware, heavyLimit *httpx.RateLimite
 func (h *Handler) Register(mux *http.ServeMux) {
 	authn := h.mw.Authenticate(security.StageFull)
 	with := func(perm string, f http.HandlerFunc) http.Handler { return authn(h.mw.Require(perm)(f)) }
-	heavy := func(perm string, f http.HandlerFunc) http.Handler {
-		hd := with(perm, f)
+	withAll := func(perm string, f http.HandlerFunc) http.Handler { return authn(h.mw.RequireAll(perm)(f)) }
+	heavy := func(perm string, all bool, f http.HandlerFunc) http.Handler {
+		var hd http.Handler
+		if all {
+			hd = withAll(perm, f)
+		} else {
+			hd = with(perm, f)
+		}
 		if h.heavyLimit != nil {
 			hd = httpx.RateLimitByIP(h.heavyLimit)(hd)
 		}
@@ -38,29 +44,34 @@ func (h *Handler) Register(mux *http.ServeMux) {
 
 	mux.Handle("GET /employees/me", with("employee.read", h.me))
 	mux.Handle("GET /employees", with("employee.read", h.list))
-	mux.Handle("POST /employees", with("employee.create", h.create))
-	mux.Handle("GET /employees/import/template", with("employee.import", h.importTemplate))
-	mux.Handle("POST /employees/import", heavy("employee.import", h.importFile))
-	mux.Handle("GET /employees/export", heavy("employee.export", h.export))
+	mux.Handle("POST /employees/search", with("employee.read", h.search))
+	mux.Handle("POST /employees", withAll("employee.create", h.create))
+	mux.Handle("GET /employees/import/template", withAll("employee.import", h.importTemplate))
+	mux.Handle("POST /employees/import", heavy("employee.import", true, h.importFile))
+	mux.Handle("GET /employees/export", heavy("employee.export", false, h.export))
 	mux.Handle("GET /employees/{id}", with("employee.read", h.get))
 	mux.Handle("PATCH /employees/{id}", with("employee.update", h.update))
-	mux.Handle("POST /employees/{id}/resend-activation", heavy("employee.create", h.resendActivation))
+	mux.Handle("POST /employees/{id}/resend-activation", heavy("employee.create", true, h.resendActivation))
 	mux.Handle("GET /employees/{id}/employments", with("employee.read", h.listEmployments))
 	mux.Handle("POST /employees/{id}/employments", with("employee.update", h.changeEmployment))
-	mux.Handle("PATCH /employees/{id}/status", with("employee.status", h.changeStatus))
+	mux.Handle("PATCH /employees/{id}/status", withAll("employee.status", h.changeStatus))
 	mux.Handle("GET /employees/{id}/bank-tax", with("employee.payroll_info.read", h.getBankTax))
-	mux.Handle("PUT /employees/{id}/bank-tax", with("employee.payroll_info.update", h.putBankTax))
+	mux.Handle("PUT /employees/{id}/bank-tax", withAll("employee.payroll_info.update", h.putBankTax))
 	mux.Handle("GET /employees/{id}/documents", with("employee.document.read", h.listDocuments))
-	mux.Handle("POST /employees/{id}/documents", heavy("employee.document.manage", h.uploadDocument))
+	mux.Handle("POST /employees/{id}/documents", heavy("employee.document.manage", true, h.uploadDocument))
 	mux.Handle("GET /employees/{id}/documents/{docId}/download", with("employee.document.read", h.downloadDocument))
-	mux.Handle("DELETE /employees/{id}/documents/{docId}", with("employee.document.manage", h.deleteDocument))
+	mux.Handle("DELETE /employees/{id}/documents/{docId}", withAll("employee.document.manage", h.deleteDocument))
 }
 
 func principal(r *http.Request) *rbac.Principal { return rbac.PrincipalFrom(r.Context()) }
 
 func actorOf(r *http.Request) service.Actor {
 	p := principal(r)
-	return service.Actor{UserID: p.UserID, CanAssignRole: p.Can("system.manage")}
+	return service.Actor{
+		UserID:        p.UserID,
+		CanAssignRole: p.ScopeFor("system.manage") == rbac.ScopeAll,
+		IsSuperAdmin:  p.RoleCode == "SUPER_ADMIN",
+	}
 }
 
 func respond[T any](w http.ResponseWriter, r *http.Request, status int, v T, err error) {
@@ -72,8 +83,12 @@ func respond[T any](w http.ResponseWriter, r *http.Request, status int, v T, err
 }
 
 func parseFilter(q url.Values) (domain.Filter, error) {
+	search := strings.TrimSpace(q.Get("q"))
+	if len(search) > 100 {
+		search = search[:100]
+	}
 	f := domain.Filter{
-		Search:         q.Get("q"),
+		Search:         search,
 		EmploymentType: q.Get("employment_type"),
 		Status:         q.Get("status"),
 	}
@@ -99,6 +114,67 @@ func (h *Handler) list(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	p := httpx.ParsePaging(r)
+	res, err := h.svc.List(r.Context(), rbac.ScopeFrom(r.Context()), f, p)
+	if err != nil {
+		httpx.Fail(w, r, err)
+		return
+	}
+	httpx.JSONMeta(w, r, http.StatusOK, res.Items, p.Meta(res.Total))
+}
+
+// search menerima filter & pencarian NIK lewat JSON body agar NIK 16 digit tidak tercatat pada query URL/access log.
+func (h *Handler) search(w http.ResponseWriter, r *http.Request) {
+	var in struct {
+		Q                string `json:"q"`
+		DepartmentID     string `json:"department_id"`
+		PositionID       string `json:"position_id"`
+		OfficeLocationID string `json:"office_location_id"`
+		EmploymentType   string `json:"employment_type"`
+		Status           string `json:"status"`
+		Page             int    `json:"page"`
+		PerPage          int    `json:"per_page"`
+	}
+	if err := httpx.DecodeJSON(r, &in); err != nil {
+		httpx.Fail(w, r, err)
+		return
+	}
+	q := url.Values{}
+	if in.Q != "" {
+		q.Set("q", in.Q)
+	}
+	if in.DepartmentID != "" {
+		q.Set("department_id", in.DepartmentID)
+	}
+	if in.PositionID != "" {
+		q.Set("position_id", in.PositionID)
+	}
+	if in.OfficeLocationID != "" {
+		q.Set("office_location_id", in.OfficeLocationID)
+	}
+	if in.EmploymentType != "" {
+		q.Set("employment_type", in.EmploymentType)
+	}
+	if in.Status != "" {
+		q.Set("status", in.Status)
+	}
+	f, err := parseFilter(q)
+	if err != nil {
+		httpx.Fail(w, r, err)
+		return
+	}
+	p := httpx.PageRequest{Page: in.Page, PerPage: in.PerPage}
+	if p.Page < 1 {
+		p.Page = httpx.DefaultPage
+	}
+	if p.Page > httpx.MaxPage {
+		p.Page = httpx.MaxPage
+	}
+	if p.PerPage < 1 {
+		p.PerPage = httpx.DefaultPerPage
+	}
+	if p.PerPage > httpx.MaxPerPage {
+		p.PerPage = httpx.MaxPerPage
+	}
 	res, err := h.svc.List(r.Context(), rbac.ScopeFrom(r.Context()), f, p)
 	if err != nil {
 		httpx.Fail(w, r, err)
@@ -193,7 +269,7 @@ func (h *Handler) changeStatus(w http.ResponseWriter, r *http.Request) {
 		httpx.Fail(w, r, err)
 		return
 	}
-	d, err := h.svc.ChangeStatus(r.Context(), principal(r).UserID, rbac.ScopeFrom(r.Context()), id, in)
+	d, err := h.svc.ChangeStatus(r.Context(), actorOf(r), rbac.ScopeFrom(r.Context()), id, in)
 	respond(w, r, http.StatusOK, d, err)
 }
 
@@ -244,6 +320,9 @@ func (h *Handler) uploadDocument(w http.ResponseWriter, r *http.Request) {
 	if err := r.ParseMultipartForm(1 << 20); err != nil {
 		httpx.Fail(w, r, httpx.Validation(httpx.Detail{Field: "file", Issue: "Form upload tidak valid atau melebihi 5 MB"}))
 		return
+	}
+	if r.MultipartForm != nil {
+		defer r.MultipartForm.RemoveAll()
 	}
 	file, hdr, err := r.FormFile("file")
 	if err != nil {
@@ -312,6 +391,9 @@ func (h *Handler) importFile(w http.ResponseWriter, r *http.Request) {
 	if err := r.ParseMultipartForm(1 << 20); err != nil {
 		httpx.Fail(w, r, httpx.Validation(httpx.Detail{Field: "file", Issue: "Form upload tidak valid atau melebihi 10 MB"}))
 		return
+	}
+	if r.MultipartForm != nil {
+		defer r.MultipartForm.RemoveAll()
 	}
 	file, _, err := r.FormFile("file")
 	if err != nil {

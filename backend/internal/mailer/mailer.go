@@ -2,6 +2,7 @@ package mailer
 
 import (
 	"crypto/tls"
+	"errors"
 	"fmt"
 	"net"
 	"net/mail"
@@ -16,11 +17,23 @@ const (
 )
 
 type Mailer struct {
-	addr string
-	from string
+	addr    string
+	from    string
+	user    string
+	pass    string
+	tlsMode string // required | opportunistic | none
 }
 
-func New(addr, from string) *Mailer { return &Mailer{addr: addr, from: from} }
+func New(addr, from string) *Mailer {
+	return &Mailer{addr: addr, from: from, tlsMode: "opportunistic"}
+}
+
+func NewWithOptions(addr, from, user, pass, tlsMode string) *Mailer {
+	if tlsMode == "" {
+		tlsMode = "opportunistic"
+	}
+	return &Mailer{addr: addr, from: from, user: user, pass: pass, tlsMode: strings.ToLower(tlsMode)}
+}
 
 func sanitize(s string) string {
 	return strings.NewReplacer("\r", "", "\n", "").Replace(s)
@@ -56,8 +69,18 @@ func (m *Mailer) Send(to, subject, body string) error {
 	}
 	defer client.Close()
 
-	if ok, _ := client.Extension("STARTTLS"); ok {
-		if err := client.StartTLS(&tls.Config{ServerName: host, MinVersion: tls.VersionTLS12}); err != nil {
+	if m.tlsMode != "none" {
+		if ok, _ := client.Extension("STARTTLS"); ok {
+			if err := client.StartTLS(&tls.Config{ServerName: host, MinVersion: tls.VersionTLS12}); err != nil {
+				return err
+			}
+		} else if m.tlsMode == "required" {
+			return errors.New("server SMTP tidak mendukung STARTTLS sedangkan SMTP_TLS_MODE=required")
+		}
+	}
+	if m.user != "" {
+		auth := smtp.PlainAuth("", m.user, m.pass, host)
+		if err := client.Auth(auth); err != nil {
 			return err
 		}
 	}

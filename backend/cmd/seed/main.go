@@ -2,12 +2,15 @@ package main
 
 import (
 	"context"
+	"errors"
+	"flag"
 	"fmt"
 	"log/slog"
 	"os"
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"hris/internal/config"
@@ -17,25 +20,40 @@ import (
 	"hris/migrations"
 )
 
-const defaultPassword = "Password_123"
+const devFallbackPassword = "Password_123"
 
 func main() {
+	allowNonDev := flag.Bool("allow-non-dev", false, "izinkan menjalankan seeder di luar APP_ENV=development/local")
+	flag.Parse()
 	slog.SetDefault(slog.New(slog.NewTextHandler(os.Stdout, nil)))
-	if err := run(); err != nil {
+	if err := run(*allowNonDev); err != nil {
 		slog.Error("seeder gagal", "err", err)
 		os.Exit(1)
 	}
 }
 
-func run() error {
+func run(allowNonDev bool) error {
 	cfg, err := config.Load()
 	if err != nil {
 		return err
 	}
+	if cfg.Env != "development" && cfg.Env != "local" && !allowNonDev {
+		return fmt.Errorf("seeder ditolak pada APP_ENV=%s (hanya untuk development/local; gunakan --allow-non-dev jika benar-benar disengaja)", cfg.Env)
+	}
+	seedPass := os.Getenv("SEED_PASSWORD")
+	if seedPass == "" {
+		if cfg.Env != "development" && cfg.Env != "local" {
+			return fmt.Errorf("SEED_PASSWORD wajib diisi pada APP_ENV=%s", cfg.Env)
+		}
+		seedPass = devFallbackPassword
+	}
+	if err := security.ValidatePasswordPolicy(seedPass); err != nil {
+		return fmt.Errorf("SEED_PASSWORD tidak memenuhi kebijakan password: %w", err)
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
 
-	pool, err := store.Connect(ctx, cfg.DatabaseURL)
+	pool, err := store.ConnectWithPool(ctx, cfg.DatabaseURL, cfg.DBMinConns, cfg.DBMaxConns)
 	if err != nil {
 		return err
 	}
@@ -48,11 +66,11 @@ func run() error {
 		return fmt.Errorf("rbac seed: %w", err)
 	}
 
-	cipher, err := security.NewCipher(cfg.EncryptionKeys, cfg.EncryptionCurrent)
+	cipher, err := security.NewCipherWithBlindKey(cfg.EncryptionKeys, cfg.EncryptionCurrent, cfg.BlindIndexKey)
 	if err != nil {
 		return fmt.Errorf("init cipher: %w", err)
 	}
-	passwordHash, err := security.HashPassword(defaultPassword)
+	passwordHash, err := security.HashPassword(seedPass)
 	if err != nil {
 		return fmt.Errorf("hash password: %w", err)
 	}
@@ -313,13 +331,18 @@ func run() error {
 		return fmt.Errorf("sync employee_code_seq: %w", err)
 	}
 
+	// 7. Seed hari libur nasional dasar (idempoten, Fase 2)
+	if err := seedHolidays(ctx, pool); err != nil {
+		return fmt.Errorf("seed holidays: %w", err)
+	}
+
 	fmt.Println("")
 	fmt.Println("=== Ranah Data Seeder Selesai ===")
 	fmt.Printf("Departemen : %d\n", len(deptIDs))
 	fmt.Printf("Jabatan    : %d\n", len(posIDs))
 	fmt.Printf("Kantor     : %d\n", len(officeIDs))
 	fmt.Printf("Pengguna   : %d (Karyawan: %d)\n", len(seeds), len(empIDByCode))
-	fmt.Println("Password default semua akun:", defaultPassword)
+	fmt.Println("Password default: sesuai SEED_PASSWORD (atau dev fallback bila development).")
 	fmt.Println("")
 	fmt.Println("Daftar akun siap login:")
 	for _, s := range seeds {
@@ -468,10 +491,6 @@ func upsertUser(ctx context.Context, pool *pgxpool.Pool, roleID uuid.UUID, email
 	return id, nil
 }
 
-func aad(id uuid.UUID, field string) []byte {
-	return append(id[:len(id):len(id)], field...)
-}
-
 func upsertEmployee(
 	ctx context.Context, pool *pgxpool.Pool, cipher *security.Cipher,
 	userID uuid.UUID, empCode, fullName, nik, phone, gender, marital, birthDate, joinDate, address, emergencyName, emergencyPhone string,
@@ -481,12 +500,18 @@ func upsertEmployee(
 	if err == nil {
 		return existing, nil
 	}
+	if !errors.Is(err, pgx.ErrNoRows) {
+		return uuid.Nil, err
+	}
 
-	empID, _ := uuid.NewV7()
+	empID, err := uuid.NewV7()
+	if err != nil {
+		return uuid.Nil, err
+	}
 	var nikEnc []byte
 	var nikHash *string
 	if nik != "" {
-		nikEnc, err = cipher.Encrypt([]byte(nik), aad(empID, "national_id"))
+		nikEnc, err = cipher.Encrypt([]byte(nik), security.AAD(empID, "national_id"))
 		if err != nil {
 			return uuid.Nil, err
 		}
@@ -546,7 +571,7 @@ func ensureBankTax(
 	ctx context.Context, pool *pgxpool.Pool, cipher *security.Cipher,
 	empID uuid.UUID, holderName, bankName, bankCode, accountNo, npwp, ptkp, taxMethod, bpjsKes, bpjsKet string,
 ) error {
-	accEnc, err := cipher.Encrypt([]byte(accountNo), aad(empID, "bank_account"))
+	accEnc, err := cipher.Encrypt([]byte(accountNo), security.AAD(empID, "bank_account"))
 	if err != nil {
 		return err
 	}
@@ -554,7 +579,10 @@ func ensureBankTax(
 	if len(accountNo) > 4 {
 		last4 = accountNo[len(accountNo)-4:]
 	}
-	bankID, _ := uuid.NewV7()
+	bankID, err := uuid.NewV7()
+	if err != nil {
+		return err
+	}
 	if _, err := pool.Exec(ctx, `
 		INSERT INTO employee_bank_accounts (id, employee_id, bank_name, bank_code, account_number_enc, account_number_last4, account_holder_name)
 		VALUES ($1, $2, $3, $4, $5, $6, $7)
@@ -563,23 +591,57 @@ func ensureBankTax(
 		return err
 	}
 
-	npwpEnc, err := cipher.Encrypt([]byte(npwp), aad(empID, "npwp"))
+	npwpEnc, err := cipher.Encrypt([]byte(npwp), security.AAD(empID, "npwp"))
 	if err != nil {
 		return err
 	}
-	kesEnc, err := cipher.Encrypt([]byte(bpjsKes), aad(empID, "bpjs_kes"))
+	kesEnc, err := cipher.Encrypt([]byte(bpjsKes), security.AAD(empID, "bpjs_kes"))
 	if err != nil {
 		return err
 	}
-	ketEnc, err := cipher.Encrypt([]byte(bpjsKet), aad(empID, "bpjs_ket"))
+	ketEnc, err := cipher.Encrypt([]byte(bpjsKet), security.AAD(empID, "bpjs_ket"))
 	if err != nil {
 		return err
 	}
-	taxID, _ := uuid.NewV7()
+	taxID, err := uuid.NewV7()
+	if err != nil {
+		return err
+	}
 	_, err = pool.Exec(ctx, `
 		INSERT INTO employee_tax_profiles (id, employee_id, npwp_enc, ptkp_status, tax_method, bpjs_kesehatan_no_enc, bpjs_ketenagakerjaan_no_enc)
 		VALUES ($1, $2, $3, $4, $5, $6, $7)
 		ON CONFLICT (employee_id) DO NOTHING`,
 		taxID, empID, npwpEnc, ptkp, taxMethod, kesEnc, ketEnc)
 	return err
+}
+
+func seedHolidays(ctx context.Context, pool *pgxpool.Pool) error {
+	year := time.Now().Year()
+	holidays := []struct {
+		date   string
+		name   string
+		hType  string
+		deduct bool
+	}{
+		{fmt.Sprintf("%d-01-01", year), "Tahun Baru Masehi", "NATIONAL", false},
+		{fmt.Sprintf("%d-05-01", year), "Hari Buruh Internasional", "NATIONAL", false},
+		{fmt.Sprintf("%d-06-01", year), "Hari Lahir Pancasila", "NATIONAL", false},
+		{fmt.Sprintf("%d-08-17", year), "Hari Kemerdekaan Republik Indonesia", "NATIONAL", false},
+		{fmt.Sprintf("%d-12-25", year), "Hari Raya Natal", "NATIONAL", false},
+		{fmt.Sprintf("%d-12-26", year), "Cuti Bersama Natal", "JOINT_LEAVE", true},
+	}
+	for _, h := range holidays {
+		id, err := uuid.NewV7()
+		if err != nil {
+			return err
+		}
+		if _, err := pool.Exec(ctx, `
+			INSERT INTO holidays (id, holiday_date, name, holiday_type, deducts_annual_leave)
+			VALUES ($1, $2::date, $3, $4, $5)
+			ON CONFLICT (holiday_date) DO NOTHING`,
+			id, h.date, h.name, h.hType, h.deduct); err != nil {
+			return err
+		}
+	}
+	return nil
 }

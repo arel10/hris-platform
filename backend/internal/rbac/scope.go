@@ -32,9 +32,7 @@ type EmployeeLookup func(ctx context.Context, userID uuid.UUID) (employeeID, dep
 
 // ResolvedScope adalah hasil evaluasi (permission_code, access_scope) untuk seorang pengguna pada satu request.
 type ResolvedScope struct {
-	Permission   string
 	Type         Scope
-	UserID       uuid.UUID
 	EmployeeID   *uuid.UUID
 	DepartmentID *uuid.UUID
 }
@@ -44,13 +42,15 @@ type ScopeResolver struct{ lookup EmployeeLookup }
 func NewScopeResolver(lookup EmployeeLookup) *ScopeResolver { return &ScopeResolver{lookup: lookup} }
 
 func (r *ScopeResolver) Resolve(ctx context.Context, p *Principal, permission string) (ResolvedScope, error) {
-	rs := ResolvedScope{Permission: permission, Type: p.ScopeFor(permission), UserID: p.UserID}
-	if r.lookup != nil && (rs.Type == ScopeSelf || rs.Type == ScopeDirectReports || rs.Type == ScopeDepartment) {
-		emp, dept, err := r.lookup(ctx, p.UserID)
-		if err != nil {
-			return rs, err
+	rs := ResolvedScope{Type: p.ScopeFor(permission), EmployeeID: p.EmployeeID, DepartmentID: p.DepartmentID}
+	if rs.Type == ScopeSelf || rs.Type == ScopeDirectReports || rs.Type == ScopeDepartment {
+		if rs.EmployeeID == nil && rs.DepartmentID == nil && r.lookup != nil {
+			emp, dept, err := r.lookup(ctx, p.UserID)
+			if err != nil {
+				return rs, err
+			}
+			rs.EmployeeID, rs.DepartmentID = emp, dept
 		}
-		rs.EmployeeID, rs.DepartmentID = emp, dept
 	}
 	return rs, nil
 }
@@ -84,20 +84,4 @@ func (s ResolvedScope) SQLCondition(employeeCol string, startArg int) (string, [
 	default:
 		return "FALSE", nil
 	}
-}
-
-// AllowsEmployee untuk pemeriksaan IDOR pada handler :id yang sudah punya data target
-// (targetManagerID / targetDepartmentID berasal dari baris employment aktif target).
-func (s ResolvedScope) AllowsEmployee(targetEmployeeID uuid.UUID, targetManagerID, targetDepartmentID *uuid.UUID) bool {
-	switch s.Type {
-	case ScopeAll, ScopeLimited:
-		return true
-	case ScopeSelf:
-		return s.EmployeeID != nil && *s.EmployeeID == targetEmployeeID
-	case ScopeDirectReports:
-		return s.EmployeeID != nil && targetManagerID != nil && *s.EmployeeID == *targetManagerID
-	case ScopeDepartment:
-		return s.DepartmentID != nil && targetDepartmentID != nil && *s.DepartmentID == *targetDepartmentID
-	}
-	return false
 }

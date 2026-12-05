@@ -1,6 +1,6 @@
 import type { SVGProps } from "react";
 
-export type IconProps = SVGProps<SVGSVGElement> & { size?: number };
+type IconProps = SVGProps<SVGSVGElement> & { size?: number };
 
 function Base({ size = 18, children, ...props }: IconProps & { children: React.ReactNode }) {
   return (
@@ -64,13 +64,6 @@ export const IconLogOut = (p: IconProps) => (
   <Base {...p}>
     <path d="M10 4H6.8C5.8 4 5 4.8 5 5.8v12.4c0 1 .8 1.8 1.8 1.8H10" />
     <path d="M14.5 8.5 18 12l-3.5 3.5M9.5 12H18" />
-  </Base>
-);
-
-export const IconBell = (p: IconProps) => (
-  <Base {...p}>
-    <path d="M18 9.5a6 6 0 0 0-12 0c0 4-1.4 5.5-1.4 5.5h14.8S18 13.5 18 9.5Z" />
-    <path d="M10 18.5a2.2 2.2 0 0 0 4 0" />
   </Base>
 );
 
@@ -290,13 +283,6 @@ export const IconKey = (p: IconProps) => (
   </Base>
 );
 
-export const IconDatabase = (p: IconProps) => (
-  <Base {...p}>
-    <ellipse cx="12" cy="6" rx="7.5" ry="3" />
-    <path d="M4.5 6v6c0 1.7 3.4 3 7.5 3s7.5-1.3 7.5-3V6M4.5 12v6c0 1.7 3.4 3 7.5 3s7.5-1.3 7.5-3v-6" />
-  </Base>
-);
-
 export const IconActivity = (p: IconProps) => (
   <Base {...p}>
     <path d="M3 12h4l2.5-6 5 12 2.5-6h4" />
@@ -326,30 +312,10 @@ export const IconNetwork = (p: IconProps) => (
   </Base>
 );
 
-export const IconMore = (p: IconProps) => (
-  <Base {...p}>
-    <circle cx="5" cy="12" r="1.1" fill="currentColor" stroke="none" />
-    <circle cx="12" cy="12" r="1.1" fill="currentColor" stroke="none" />
-    <circle cx="19" cy="12" r="1.1" fill="currentColor" stroke="none" />
-  </Base>
-);
-
-export const IconExternal = (p: IconProps) => (
-  <Base {...p}>
-    <path d="M14 4h6v6M20 4l-9 9M18 14v4.5a1.5 1.5 0 0 1-1.5 1.5h-11A1.5 1.5 0 0 1 4 18.5v-11A1.5 1.5 0 0 1 5.5 6H10" />
-  </Base>
-);
-
 export const IconCopy = (p: IconProps) => (
   <Base {...p}>
     <rect x="9" y="9" width="11" height="11" rx="2" />
     <path d="M15 9V5.5A1.5 1.5 0 0 0 13.5 4H5.5A1.5 1.5 0 0 0 4 5.5v8A1.5 1.5 0 0 0 5.5 15H9" />
-  </Base>
-);
-
-export const IconHome = (p: IconProps) => (
-  <Base {...p}>
-    <path d="M3.5 10.5 12 3l8.5 7.5V20a1 1 0 0 1-1 1h-5v-6h-5v6h-5a1 1 0 0 1-1-1v-9.5Z" />
   </Base>
 );
 
@@ -358,13 +324,6 @@ export const IconSliders = (p: IconProps) => (
     <path d="M4 7h10M18 7h2M4 17h2M10 17h10" />
     <circle cx="16" cy="7" r="2" />
     <circle cx="8" cy="17" r="2" />
-  </Base>
-);
-
-export const IconLink = (p: IconProps) => (
-  <Base {...p}>
-    <path d="M10 13.5a4.2 4.2 0 0 0 6 0l2.5-2.5a4.2 4.2 0 0 0-6-6L11 6.5" />
-    <path d="M14 10.5a4.2 4.2 0 0 0-6 0L5.5 13a4.2 4.2 0 0 0 6 6l1.5-1.5" />
   </Base>
 );
 
@@ -383,7 +342,7 @@ export const IconList = (p: IconProps) => (
   </Base>
 );
 
-export const ICON_MAP = {
+const ICON_MAP = {
   dashboard: IconDashboard,
   users: IconUsers,
   building: IconBuilding,
@@ -396,6 +355,9 @@ export const ICON_MAP = {
   network: IconNetwork,
   wallet: IconWallet,
   activity: IconActivity,
+  clock: IconClock,
+  calendar: IconCalendar,
+  fileText: IconFileText,
 } as const;
 
 export type IconName = keyof typeof ICON_MAP;

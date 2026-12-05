@@ -44,6 +44,10 @@ export interface ShellNavGroup {
 
 const CRUMB_LABELS: Record<string, string> = {
   dashboard: "Beranda",
+  attendance: "Absensi",
+  requests: "Koreksi & Lembur",
+  recap: "Rekap Absensi",
+  settings: "Jadwal & Libur",
   employees: "Karyawan",
   new: "Tambah Karyawan",
   import: "Import Excel",
@@ -55,10 +59,12 @@ const CRUMB_LABELS: Record<string, string> = {
   "audit-logs": "Audit Log",
 };
 
+const NON_ROUTABLE_CRUMBS = new Set(["/admin"]);
+
 function useCrumbs(employeesLabel: string) {
   const pathname = usePathname();
   const parts = pathname.split("/").filter(Boolean);
-  const crumbs: { label: string; href: string }[] = [];
+  const crumbs: { label: string; href: string; linkable: boolean }[] = [];
   let href = "";
   parts.forEach((part) => {
     href += `/${part}`;
@@ -68,9 +74,9 @@ function useCrumbs(employeesLabel: string) {
       : part === "employees"
         ? employeesLabel
         : CRUMB_LABELS[part] ?? part;
-    crumbs.push({ label, href });
+    crumbs.push({ label, href, linkable: !NON_ROUTABLE_CRUMBS.has(href) });
   });
-  if (crumbs.length === 0) crumbs.push({ label: "Beranda", href: "/dashboard" });
+  if (crumbs.length === 0) crumbs.push({ label: "Beranda", href: "/dashboard", linkable: true });
   return crumbs;
 }
 
@@ -105,6 +111,15 @@ export function AppShell({
   }, [pathname]);
 
   useEffect(() => {
+    if (!mobileOpen) return;
+    const prev = document.body.style.overflow;
+    document.body.style.overflow = "hidden";
+    return () => {
+      document.body.style.overflow = prev;
+    };
+  }, [mobileOpen]);
+
+  useEffect(() => {
     const onDown = (e: MouseEvent) => {
       if (accountRef.current && !accountRef.current.contains(e.target as Node)) setAccountOpen(false);
     };
@@ -134,7 +149,12 @@ export function AppShell({
     });
   }
 
-  const isActive = (href: string) => pathname === href || pathname.startsWith(href + "/");
+  const allHrefs = navGroups.flatMap((g) => g.items.map((i) => i.href));
+  const isActive = (href: string) => {
+    if (pathname === href) return true;
+    if (!pathname.startsWith(href + "/")) return false;
+    return !allHrefs.some((other) => other !== href && other.startsWith(href + "/") && (pathname === other || pathname.startsWith(other + "/")));
+  };
 
   const bottomItems: ShellNavItem[] = [
     ...navGroups.flatMap((g) => g.items).filter((item) => item.href !== "/profile").slice(0, 3),
@@ -244,10 +264,12 @@ export function AppShell({
                       <span className="truncate font-semibold text-ink" aria-current="page">
                         {crumb.label}
                       </span>
-                    ) : (
+                    ) : crumb.linkable ? (
                       <Link href={crumb.href} className="truncate text-muted transition-colors hover:text-ink">
                         {crumb.label}
                       </Link>
+                    ) : (
+                      <span className="truncate text-muted">{crumb.label}</span>
                     )}
                   </span>
                 );
@@ -339,7 +361,12 @@ export function AppShell({
 
       {/* ----------------------------- mobile drawer --------------------------- */}
       {mobileOpen && (
-        <div className="fixed inset-0 z-[60] lg:hidden">
+        <div
+          className="fixed inset-0 z-[60] lg:hidden"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Menu navigasi"
+        >
           <div className="absolute inset-0 animate-fade bg-zinc-950/45 backdrop-blur-[2px]" onClick={() => setMobileOpen(false)} aria-hidden="true" />
           <aside className="animate-modal absolute left-0 top-0 flex h-full w-[290px] max-w-[85vw] flex-col border-r border-line bg-surface shadow-2xl">
             <div className="flex h-16 items-center justify-between border-b border-line px-4">

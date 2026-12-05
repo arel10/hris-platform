@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"net/http"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/google/uuid"
 
@@ -18,9 +19,19 @@ func (s *Service) ListUsers(ctx context.Context, page httpx.PageRequest) (domain
 	return s.repo.ListUsers(ctx, page)
 }
 
-func (s *Service) CreateUser(ctx context.Context, actorID uuid.UUID, in domain.CreateUserInput) (domain.CreateUserResult, error) {
+func (s *Service) CreateUser(ctx context.Context, actorID uuid.UUID, actorRoleCode string, in domain.CreateUserInput) (domain.CreateUserResult, error) {
 	if err := in.NormalizeAndValidate(); err != nil {
 		return domain.CreateUserResult{}, err
+	}
+	roleCode, err := s.repo.GetRoleCode(ctx, in.RoleID)
+	if errors.Is(err, domain.ErrNotFound) {
+		return domain.CreateUserResult{}, httpx.Validation(httpx.Detail{Field: "role_id", Issue: "Role tidak ditemukan"})
+	}
+	if err != nil {
+		return domain.CreateUserResult{}, err
+	}
+	if roleCode == domain.RoleCodeSuperAdmin && actorRoleCode != domain.RoleCodeSuperAdmin {
+		return domain.CreateUserResult{}, httpx.NewError(http.StatusForbidden, "PRIVILEGE_ESCALATION_FORBIDDEN", "Hanya Super Admin yang dapat menetapkan role Super Admin.")
 	}
 	id, err := uuid.NewV7()
 	if err != nil {
@@ -63,20 +74,33 @@ func (s *Service) ResendActivation(ctx context.Context, actorID, targetID uuid.U
 	if u.Status != domain.UserStatusPending {
 		return false, httpx.NewError(http.StatusConflict, "ALREADY_ACTIVATED", "Akun sudah diaktifkan.")
 	}
-	_ = recordAudit(ctx, s.repo, actorID, "ACTIVATION_RESENT", "USER", &targetID, audit.SeverityInfo, nil, nil)
-	return s.sendActivation(ctx, targetID, u.Email, u.FullName), nil
+	sent := s.sendActivation(ctx, targetID, u.Email, u.FullName)
+	if err := recordAudit(ctx, s.repo, actorID, "ACTIVATION_RESENT", "USER", &targetID, audit.SeverityInfo, nil, map[string]any{"sent": sent}); err != nil {
+		slog.Error("gagal mencatat audit ACTIVATION_RESENT", "err", err, "target_id", targetID)
+	}
+	return sent, nil
 }
 
-func (s *Service) Reset2FA(ctx context.Context, actorID, targetID uuid.UUID, reason string) error {
+func (s *Service) Reset2FA(ctx context.Context, actorID uuid.UUID, actorRoleCode string, targetID uuid.UUID, reason string) error {
 	if targetID == actorID {
 		return httpx.NewError(http.StatusForbidden, "SELF_RESET_FORBIDDEN", "Reset 2FA harus dilakukan oleh Super Admin lain.")
 	}
 	reason = strings.TrimSpace(reason)
-	if len(reason) < 5 {
-		return httpx.Validation(httpx.Detail{Field: "reason", Issue: "Alasan/bukti verifikasi identitas wajib diisi (min 5 karakter)"})
+	if n := utf8.RuneCountInString(reason); n < 5 || n > 500 {
+		return httpx.Validation(httpx.Detail{Field: "reason", Issue: "Alasan/bukti verifikasi identitas wajib diisi (5-500 karakter)"})
 	}
 
 	return s.repo.WithTx(ctx, func(tx domain.Repository) error {
+		_, targetRoleCode, err := tx.GetUserStatusForUpdate(ctx, targetID)
+		if errors.Is(err, domain.ErrNotFound) {
+			return httpx.ErrNotFound
+		}
+		if err != nil {
+			return err
+		}
+		if targetRoleCode == domain.RoleCodeSuperAdmin && actorRoleCode != domain.RoleCodeSuperAdmin {
+			return httpx.NewError(http.StatusForbidden, "PRIVILEGE_ESCALATION_FORBIDDEN", "Hanya Super Admin yang dapat mereset 2FA Super Admin.")
+		}
 		if err := tx.ResetUser2FA(ctx, targetID); err != nil {
 			if errors.Is(err, domain.ErrNotFound) {
 				return httpx.ErrNotFound
@@ -91,7 +115,7 @@ func (s *Service) Reset2FA(ctx context.Context, actorID, targetID uuid.UUID, rea
 	})
 }
 
-func (s *Service) SetUserStatus(ctx context.Context, actorID, targetID uuid.UUID, status string) error {
+func (s *Service) SetUserStatus(ctx context.Context, actorID uuid.UUID, actorRoleCode string, targetID uuid.UUID, status string) error {
 	if status != domain.UserStatusActive && status != domain.UserStatusDisabled {
 		return httpx.Validation(httpx.Detail{Field: "status", Issue: "Harus ACTIVE atau DISABLED"})
 	}
@@ -100,15 +124,27 @@ func (s *Service) SetUserStatus(ctx context.Context, actorID, targetID uuid.UUID
 	}
 
 	return s.repo.WithTx(ctx, func(tx domain.Repository) error {
-		oldStatus, err := tx.GetUserStatusForUpdate(ctx, targetID)
+		oldStatus, targetRoleCode, err := tx.GetUserStatusForUpdate(ctx, targetID)
 		if errors.Is(err, domain.ErrNotFound) {
 			return httpx.ErrNotFound
 		}
 		if err != nil {
 			return err
 		}
+		if targetRoleCode == domain.RoleCodeSuperAdmin && actorRoleCode != domain.RoleCodeSuperAdmin {
+			return httpx.NewError(http.StatusForbidden, "PRIVILEGE_ESCALATION_FORBIDDEN", "Hanya Super Admin yang dapat mengubah status akun Super Admin.")
+		}
 		if oldStatus == domain.UserStatusPending {
 			return httpx.NewError(http.StatusConflict, "NOT_ACTIVATED", "Akun belum diaktifkan.")
+		}
+		if status == domain.UserStatusDisabled && targetRoleCode == domain.RoleCodeSuperAdmin && oldStatus == domain.UserStatusActive {
+			cnt, err := tx.CountActiveSuperAdmins(ctx)
+			if err != nil {
+				return err
+			}
+			if cnt <= 1 {
+				return httpx.NewError(http.StatusConflict, "LAST_SUPER_ADMIN", "Minimal satu akun Super Admin aktif harus tetap tersedia.")
+			}
 		}
 		if err := tx.UpdateUserStatus(ctx, targetID, status); err != nil {
 			return err
@@ -123,7 +159,7 @@ func (s *Service) SetUserStatus(ctx context.Context, actorID, targetID uuid.UUID
 	})
 }
 
-func (s *Service) SetUserRole(ctx context.Context, actorID, targetID, roleID uuid.UUID) error {
+func (s *Service) SetUserRole(ctx context.Context, actorID uuid.UUID, actorRoleCode string, targetID, roleID uuid.UUID) error {
 	if roleID == uuid.Nil {
 		return httpx.Validation(httpx.Detail{Field: "role_id", Issue: "Role wajib dipilih"})
 	}
@@ -132,12 +168,31 @@ func (s *Service) SetUserRole(ctx context.Context, actorID, targetID, roleID uui
 	}
 
 	return s.repo.WithTx(ctx, func(tx domain.Repository) error {
-		oldRole, err := tx.GetUserRoleForUpdate(ctx, targetID)
+		oldRole, oldRoleCode, err := tx.GetUserRoleForUpdate(ctx, targetID)
 		if errors.Is(err, domain.ErrNotFound) {
 			return httpx.ErrNotFound
 		}
 		if err != nil {
 			return err
+		}
+		newRoleCode, err := tx.GetRoleCode(ctx, roleID)
+		if errors.Is(err, domain.ErrNotFound) {
+			return httpx.Validation(httpx.Detail{Field: "role_id", Issue: "Role tidak ditemukan"})
+		}
+		if err != nil {
+			return err
+		}
+		if (oldRoleCode == domain.RoleCodeSuperAdmin || newRoleCode == domain.RoleCodeSuperAdmin) && actorRoleCode != domain.RoleCodeSuperAdmin {
+			return httpx.NewError(http.StatusForbidden, "PRIVILEGE_ESCALATION_FORBIDDEN", "Hanya Super Admin yang dapat menetapkan atau mencabut role Super Admin.")
+		}
+		if oldRoleCode == domain.RoleCodeSuperAdmin && newRoleCode != domain.RoleCodeSuperAdmin {
+			cnt, err := tx.CountActiveSuperAdmins(ctx)
+			if err != nil {
+				return err
+			}
+			if cnt <= 1 {
+				return httpx.NewError(http.StatusConflict, "LAST_SUPER_ADMIN", "Minimal satu akun Super Admin aktif harus tetap tersedia.")
+			}
 		}
 		if err := tx.UpdateUserRole(ctx, targetID, roleID); err != nil {
 			if errors.Is(err, domain.ErrForeignKey) {

@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"encoding/base64"
 	"fmt"
+	"net/netip"
 	"os"
 	"strconv"
 	"strings"
@@ -13,20 +14,28 @@ type Config struct {
 	Env         string
 	HTTPAddr    string
 	DatabaseURL string
+	DBMaxConns  int32
+	DBMinConns  int32
 
 	JWTSecret []byte
 
 	// EncryptionKeys: versi -> kunci AES-256. EncryptionCurrent dipakai untuk enkripsi baru.
 	EncryptionKeys    map[byte][]byte
 	EncryptionCurrent byte
+	// BlindIndexKey: kunci HMAC terpisah untuk blind index (opsional; fallback ke versi kunci terendah bila kosong).
+	BlindIndexKey []byte
 
 	CookieSecure   bool
 	CookieDomain   string
 	AllowedOrigins []string
+	TrustedProxies []netip.Prefix
 	FrontendURL    string
 
-	SMTPAddr string
-	MailFrom string
+	SMTPAddr    string
+	SMTPUser    string
+	SMTPPass    string
+	SMTPTLSMode string // required | opportunistic | none
+	MailFrom    string
 
 	BootstrapEmail    string
 	BootstrapPassword string
@@ -43,22 +52,40 @@ type Config struct {
 	S3UseSSL         bool
 	S3PublicUseSSL   bool
 	S3Bucket         string
+	S3BucketSelfies  string
+	S3Region         string
 }
 
-// Load membaca konfigurasi dari environment (setelah memuat file .env jika ada).
+var devPlaceholderSecrets = []string{
+	"CHANGE_ME_dev_only",
+	"ChangeMe!2026Admin",
+	"AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8=",
+}
+
+// Load membaca konfigurasi dari environment (memuat .env hanya di luar production).
 func Load() (*Config, error) {
-	for _, p := range []string{".env", "../.env"} {
-		if err := loadDotEnv(p); err != nil {
-			return nil, fmt.Errorf("membaca %s: %w", p, err)
+	if os.Getenv("APP_ENV") != "production" {
+		for _, p := range []string{".env", "../.env"} {
+			if err := loadDotEnv(p); err != nil {
+				return nil, fmt.Errorf("membaca %s: %w", p, err)
+			}
 		}
 	}
+	env := get("APP_ENV", "development")
+	defaultTLSMode := "opportunistic"
+	if env == "production" {
+		defaultTLSMode = "required"
+	}
 	c := &Config{
-		Env:                  get("APP_ENV", "development"),
+		Env:                  env,
 		HTTPAddr:             get("HTTP_ADDR", ":8080"),
 		DatabaseURL:          get("DATABASE_URL", "postgres://hris:hris_dev_password@localhost:5432/hris?sslmode=disable"),
 		CookieDomain:         get("COOKIE_DOMAIN", ""),
 		FrontendURL:          strings.TrimRight(get("FRONTEND_URL", "http://localhost:3000"), "/"),
 		SMTPAddr:             get("SMTP_ADDR", "localhost:1025"),
+		SMTPUser:             get("SMTP_USER", ""),
+		SMTPPass:             get("SMTP_PASS", ""),
+		SMTPTLSMode:          strings.ToLower(get("SMTP_TLS_MODE", defaultTLSMode)),
 		MailFrom:             get("MAIL_FROM", "HRIS <no-reply@hris.local>"),
 		BootstrapEmail:       strings.ToLower(get("BOOTSTRAP_ADMIN_EMAIL", "")),
 		BootstrapPassword:    get("BOOTSTRAP_ADMIN_PASSWORD", ""),
@@ -70,14 +97,46 @@ func Load() (*Config, error) {
 		S3AccessKey:          get("S3_ACCESS_KEY", get("MINIO_ROOT_USER", "")),
 		S3SecretKey:          get("S3_SECRET_KEY", get("MINIO_ROOT_PASSWORD", "")),
 		S3Bucket:             get("S3_BUCKET_DOCUMENTS", "hris-documents"),
+		S3BucketSelfies:      get("S3_BUCKET_SELFIES", "hris-selfies"),
+		S3Region:             get("S3_REGION", "us-east-1"),
 	}
-	c.S3UseSSL, _ = strconv.ParseBool(get("S3_USE_SSL", "false"))
-	c.S3PublicUseSSL, _ = strconv.ParseBool(get("S3_PUBLIC_USE_SSL", get("S3_USE_SSL", "false")))
-	c.CookieSecure, _ = strconv.ParseBool(get("COOKIE_SECURE", "false"))
+	var err error
+	if c.S3UseSSL, err = parseBoolEnv("S3_USE_SSL", false); err != nil {
+		return nil, err
+	}
+	if c.S3PublicUseSSL, err = parseBoolEnv("S3_PUBLIC_USE_SSL", c.S3UseSSL); err != nil {
+		return nil, err
+	}
+	if c.CookieSecure, err = parseBoolEnv("COOKIE_SECURE", false); err != nil {
+		return nil, err
+	}
+	if c.DBMaxConns, err = parseInt32Env("DB_MAX_CONNS", 0); err != nil {
+		return nil, err
+	}
+	if c.DBMinConns, err = parseInt32Env("DB_MIN_CONNS", 0); err != nil {
+		return nil, err
+	}
 	for _, o := range strings.Split(get("ALLOWED_ORIGINS", c.FrontendURL), ",") {
 		if o = strings.TrimRight(strings.TrimSpace(o), "/"); o != "" {
 			c.AllowedOrigins = append(c.AllowedOrigins, o)
 		}
+	}
+	// Default trusted proxies: loopback saja (aman untuk BFF lokal; produksi wajib set CIDR eksplisit).
+	for _, raw := range strings.Split(get("TRUSTED_PROXIES", "127.0.0.1/32,::1/128"), ",") {
+		raw = strings.TrimSpace(raw)
+		if raw == "" {
+			continue
+		}
+		pfx, perr := parseProxyPrefix(raw)
+		if perr != nil {
+			return nil, fmt.Errorf("TRUSTED_PROXIES tidak valid (%s): %w", raw, perr)
+		}
+		c.TrustedProxies = append(c.TrustedProxies, pfx)
+	}
+	switch c.SMTPTLSMode {
+	case "required", "opportunistic", "none":
+	default:
+		return nil, fmt.Errorf("SMTP_TLS_MODE tidak valid: %s (gunakan required, opportunistic, atau none)", c.SMTPTLSMode)
 	}
 
 	secret := get("JWT_SECRET", "")
@@ -101,6 +160,9 @@ func Load() (*Config, error) {
 		if err != nil || ver == 0 {
 			return nil, fmt.Errorf("ENCRYPTION_KEYS: versi kunci tidak valid")
 		}
+		if _, dup := c.EncryptionKeys[byte(ver)]; dup {
+			return nil, fmt.Errorf("ENCRYPTION_KEYS: versi kunci %d duplikat", ver)
+		}
 		raw, err := base64.StdEncoding.DecodeString(b64)
 		if err != nil || len(raw) != 32 {
 			return nil, fmt.Errorf("ENCRYPTION_KEYS: kunci versi %d harus base64 dari 32 byte", ver)
@@ -110,10 +172,83 @@ func Load() (*Config, error) {
 			c.EncryptionCurrent = byte(ver)
 		}
 	}
-	if c.Env == "production" && !c.CookieSecure {
-		return nil, fmt.Errorf("COOKIE_SECURE wajib true pada production")
+	if bKey := get("BLIND_INDEX_KEY", ""); bKey != "" {
+		raw, err := base64.StdEncoding.DecodeString(bKey)
+		if err != nil || len(raw) != 32 {
+			return nil, fmt.Errorf("BLIND_INDEX_KEY harus base64 dari 32 byte")
+		}
+		c.BlindIndexKey = raw
+	}
+	if c.Env == "production" {
+		if err := validateProduction(c, secret, keys); err != nil {
+			return nil, err
+		}
 	}
 	return c, nil
+}
+
+func validateProduction(c *Config, jwtSecret, encKeys string) error {
+	if !c.CookieSecure {
+		return fmt.Errorf("COOKIE_SECURE wajib true pada production")
+	}
+	if os.Getenv("DATABASE_URL") == "" {
+		return fmt.Errorf("DATABASE_URL wajib diisi secara eksplisit pada production")
+	}
+	if strings.Contains(strings.ToLower(c.DatabaseURL), "sslmode=disable") {
+		return fmt.Errorf("DATABASE_URL tidak boleh memakai sslmode=disable pada production")
+	}
+	if !strings.HasPrefix(c.FrontendURL, "https://") {
+		return fmt.Errorf("FRONTEND_URL wajib menggunakan https:// pada production")
+	}
+	for _, o := range c.AllowedOrigins {
+		if !strings.HasPrefix(o, "https://") {
+			return fmt.Errorf("ALLOWED_ORIGINS wajib menggunakan https:// pada production (%s)", o)
+		}
+	}
+	if c.S3Endpoint != "" && (!c.S3UseSSL || !c.S3PublicUseSSL) {
+		return fmt.Errorf("S3_USE_SSL dan S3_PUBLIC_USE_SSL wajib true pada production")
+	}
+	for _, bad := range devPlaceholderSecrets {
+		if strings.Contains(jwtSecret, bad) || strings.Contains(encKeys, bad) || strings.Contains(c.BootstrapPassword, bad) {
+			return fmt.Errorf("secret placeholder dari .env.example tidak boleh digunakan pada production")
+		}
+	}
+	return nil
+}
+
+func parseBoolEnv(key string, def bool) (bool, error) {
+	v, ok := os.LookupEnv(key)
+	if !ok || strings.TrimSpace(v) == "" {
+		return def, nil
+	}
+	b, err := strconv.ParseBool(strings.TrimSpace(v))
+	if err != nil {
+		return false, fmt.Errorf("%s harus boolean valid (true/false): %w", key, err)
+	}
+	return b, nil
+}
+
+func parseInt32Env(key string, def int32) (int32, error) {
+	v, ok := os.LookupEnv(key)
+	if !ok || strings.TrimSpace(v) == "" {
+		return def, nil
+	}
+	n, err := strconv.ParseInt(strings.TrimSpace(v), 10, 32)
+	if err != nil || n < 0 {
+		return 0, fmt.Errorf("%s harus bilangan bulat non-negatif", key)
+	}
+	return int32(n), nil
+}
+
+func parseProxyPrefix(raw string) (netip.Prefix, error) {
+	if strings.Contains(raw, "/") {
+		return netip.ParsePrefix(raw)
+	}
+	addr, err := netip.ParseAddr(raw)
+	if err != nil {
+		return netip.Prefix{}, err
+	}
+	return netip.PrefixFrom(addr, addr.BitLen()), nil
 }
 
 func get(k, def string) string {

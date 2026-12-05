@@ -83,14 +83,17 @@ export function OrgClient({ canManage }: { canManage: boolean }) {
     return () => ctrl.abort();
   }, [load]);
 
-  const loadAllDepts = useCallback(async () => {
-    const res = await api<Department[]>("/org/departments?per_page=100");
+  const loadAllDepts = useCallback(async (signal?: AbortSignal) => {
+    const res = await api<Department[]>("/org/departments?per_page=100", { signal });
     setAllDepts(res.data);
   }, []);
 
   useEffect(() => {
-    loadAllDepts().catch(() => {});
-  }, [loadAllDepts]);
+    if (!canManage) return;
+    const ctrl = new AbortController();
+    loadAllDepts(ctrl.signal).catch(() => {});
+    return () => ctrl.abort();
+  }, [canManage, loadAllDepts]);
 
   function openAdd() {
     setModalErr(null);
@@ -396,7 +399,7 @@ export function OrgClient({ canManage }: { canManage: boolean }) {
         allDepts={allDepts}
         busy={busy}
         error={modalErr}
-        onClose={() => setModal({ type: "none" })}
+        onClose={() => !busy && setModal({ type: "none" })}
         onSaveDept={(id, body) => save("/org/departments", id, body, "Departemen")}
         onSavePos={(id, body) => save("/org/positions", id, body, "Jabatan")}
         onSaveOffice={(id, body) => save("/org/office-locations", id, body, "Lokasi kantor")}

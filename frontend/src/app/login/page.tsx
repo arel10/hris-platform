@@ -4,49 +4,10 @@ import { useState } from "react";
 import { useRouter } from "next/navigation";
 import { api, ApiError } from "@/lib/api";
 import { AuthShell, FormError } from "@/components/auth-shell";
+import { IconArrowRight, IconEye, IconEyeOff } from "@/components/icons";
 
 type Step = "credentials" | "code";
 type CodeMode = "totp" | "recovery";
-
-function ArrowIcon() {
-  return (
-    <svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true" className="btn-arrow">
-      <path
-        d="M3.5 8H12.5M12.5 8L8.5 4M12.5 8L8.5 12"
-        stroke="currentColor"
-        strokeWidth="1.6"
-        strokeLinecap="round"
-        strokeLinejoin="round"
-      />
-    </svg>
-  );
-}
-
-function EyeIcon({ visible }: { visible: boolean }) {
-  if (visible) {
-    return (
-      <svg width="18" height="18" viewBox="0 0 20 20" fill="none" aria-hidden="true">
-        <path
-          d="M3 3L17 17M8.5 8.6A2.5 2.5 0 0 0 11.4 11.5M5.3 5.5C3.5 6.7 2.2 8.5 1.8 10C2.7 13.3 6 15.5 10 15.5C11.4 15.5 12.7 15.2 13.8 14.6M8.2 4.7C8.8 4.6 9.4 4.5 10 4.5C14 4.5 17.3 6.7 18.2 10C17.8 11.3 17.1 12.4 16.1 13.3"
-          stroke="currentColor"
-          strokeWidth="1.5"
-          strokeLinecap="round"
-          strokeLinejoin="round"
-        />
-      </svg>
-    );
-  }
-  return (
-    <svg width="18" height="18" viewBox="0 0 20 20" fill="none" aria-hidden="true">
-      <path
-        d="M1.8 10C2.7 6.7 6 4.5 10 4.5C14 4.5 17.3 6.7 18.2 10C17.3 13.3 14 15.5 10 15.5C6 15.5 2.7 13.3 1.8 10Z"
-        stroke="currentColor"
-        strokeWidth="1.5"
-      />
-      <circle cx="10" cy="10" r="2.5" stroke="currentColor" strokeWidth="1.5" />
-    </svg>
-  );
-}
 
 export default function LoginPage() {
   const router = useRouter();
@@ -68,6 +29,8 @@ export default function LoginPage() {
         method: "POST",
         body: { email, password },
       });
+      setPassword("");
+      setShowPassword(false);
       if (data.requires_2fa) {
         setStep("code");
         setCodeMode("totp");
@@ -184,7 +147,7 @@ export default function LoginPage() {
           <div className="space-y-2.5 pt-1">
             <button className="btn-primary min-h-11 w-full" disabled={busy || !code.trim()}>
               <span>{busy ? "Memverifikasi…" : "Verifikasi & masuk"}</span>
-              {!busy && <ArrowIcon />}
+              {!busy && <IconArrowRight size={16} className="btn-arrow" />}
             </button>
             <button
               type="button"
@@ -250,7 +213,7 @@ export default function LoginPage() {
               aria-pressed={showPassword}
               className="absolute inset-y-0 right-0 inline-flex w-11 items-center justify-center rounded-r-lg text-muted transition-colors hover:text-ink"
             >
-              <EyeIcon visible={showPassword} />
+              {showPassword ? <IconEyeOff size={18} /> : <IconEye size={18} />}
             </button>
           </div>
         </div>
@@ -260,7 +223,7 @@ export default function LoginPage() {
         <div className="pt-1.5">
           <button className="btn-primary min-h-11 w-full" disabled={busy}>
             <span>{busy ? "Memeriksa kredensial…" : "Masuk"}</span>
-            {!busy && <ArrowIcon />}
+            {!busy && <IconArrowRight size={16} className="btn-arrow" />}
           </button>
         </div>
       </form>

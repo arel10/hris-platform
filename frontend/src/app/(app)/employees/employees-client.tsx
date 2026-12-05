@@ -76,10 +76,11 @@ export function EmployeesClient({ readScope, canCreate, canImport, canExport, ca
   const [createOpen, setCreateOpen] = useState(false);
 
   useEffect(() => {
+    const ctrl = new AbortController();
     Promise.all([
-      api<Department[]>("/org/departments?per_page=100"),
-      api<Position[]>("/org/positions?per_page=100"),
-      api<OfficeLocation[]>("/org/office-locations?per_page=100"),
+      api<Department[]>("/org/departments?per_page=100", { signal: ctrl.signal }),
+      api<Position[]>("/org/positions?per_page=100", { signal: ctrl.signal }),
+      api<OfficeLocation[]>("/org/office-locations?per_page=100", { signal: ctrl.signal }),
     ])
       .then(([d, p, o]) => {
         setDepts(d.data);
@@ -87,6 +88,7 @@ export function EmployeesClient({ readScope, canCreate, canImport, canExport, ca
         setOffices(o.data);
       })
       .catch(() => {});
+    return () => ctrl.abort();
   }, []);
 
   const buildQuery = useCallback(
@@ -105,10 +107,19 @@ export function EmployeesClient({ readScope, canCreate, canImport, canExport, ca
     async (signal?: AbortSignal) => {
       setLoading(true);
       try {
-        const { data, meta } = await api<EmployeeListItem[]>(
-          `/employees?${buildQuery({ page: String(page), per_page: String(perPage) }, debouncedQ)}`,
-          { signal },
-        );
+        const body: Record<string, string | number> = {
+          page,
+          per_page: perPage,
+        };
+        const effective = { ...filters, q: debouncedQ };
+        for (const [k, v] of Object.entries(effective)) {
+          if (v.trim()) body[k] = v.trim();
+        }
+        const { data, meta } = await api<EmployeeListItem[]>("/employees/search", {
+          method: "POST",
+          body,
+          signal,
+        });
         setItems(data);
         setPages(Number(meta.total_pages) || 1);
         setTotal(Number(meta.total_items) || data.length);
@@ -120,7 +131,7 @@ export function EmployeesClient({ readScope, canCreate, canImport, canExport, ca
         if (!signal?.aborted) setLoading(false);
       }
     },
-    [page, perPage, debouncedQ, buildQuery],
+    [page, perPage, debouncedQ, filters],
   );
 
   useEffect(() => {
@@ -321,7 +332,7 @@ export function EmployeesClient({ readScope, canCreate, canImport, canExport, ca
 
         <div className="overflow-x-auto">
           <table className="table-stack w-full min-w-[880px] text-left max-md:min-w-0">
-            <thead className="sticky top-0 z-10 border-b border-line bg-subtle">
+            <thead className="border-b border-line bg-subtle">
               <tr>
                 <th className="th-cell">Karyawan</th>
                 <th className="th-cell">Departemen &amp; jabatan</th>

@@ -47,7 +47,7 @@ func Mask(v any) any {
 	case map[string]any:
 		out := make(map[string]any, len(t))
 		for k, val := range t {
-			if isSensitive(k) {
+			if isSensitive(k, val) {
 				out[k] = "***"
 			} else {
 				out[k] = Mask(val)
@@ -65,11 +65,23 @@ func Mask(v any) any {
 	}
 }
 
-func isSensitive(key string) bool {
+func isSensitive(key string, val any) bool {
 	k := strings.ToLower(key)
-	// Metadata non-rahasia (jumlah, status terisi, atau 4 digit terakhir) tetap disimpan agar audit log informatif.
-	if strings.HasSuffix(k, "_count") || strings.HasSuffix(k, "_last4") || strings.HasSuffix(k, "_set") {
-		return false
+	// Metadata non-rahasia hanya diizinkan bila tipe & panjang nilainya sesuai (mencegah bypass via nama key).
+	switch {
+	case strings.HasSuffix(k, "_set"):
+		if _, ok := val.(bool); ok {
+			return false
+		}
+	case strings.HasSuffix(k, "_count"):
+		switch val.(type) {
+		case int, int64, float64:
+			return false
+		}
+	case strings.HasSuffix(k, "_last4"):
+		if s, ok := val.(string); ok && len([]rune(s)) <= 4 {
+			return false
+		}
 	}
 	for _, s := range sensitiveKeys {
 		if strings.Contains(k, s) {
@@ -115,9 +127,16 @@ func (l *Logger) Log(ctx context.Context, q Execer, e Entry) error {
 	}
 	var ua *string
 	if ri.UserAgent != "" {
-		ua = &ri.UserAgent
+		u := ri.UserAgent
+		if len(u) > 512 {
+			u = u[:512]
+		}
+		ua = &u
 	}
-	id, _ := uuid.NewV7()
+	id, err := uuid.NewV7()
+	if err != nil {
+		return err
+	}
 	_, err = q.Exec(ctx, `INSERT INTO audit_logs
 		(id, actor_user_id, action, entity_type, entity_id, severity, old_values, new_values, ip_address, user_agent)
 		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9::inet,$10)`,

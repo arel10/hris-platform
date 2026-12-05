@@ -3,6 +3,7 @@ package domain
 import (
 	"regexp"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/google/uuid"
 
@@ -49,7 +50,7 @@ type RoleInput struct {
 func (in *RoleInput) NormalizeAndValidate(requireCode bool) error {
 	var details []httpx.Detail
 	in.Name = strings.TrimSpace(in.Name)
-	if len(in.Name) < 2 || len(in.Name) > 100 {
+	if n := utf8.RuneCountInString(in.Name); n < 2 || n > 100 {
 		details = append(details, httpx.Detail{Field: "name", Issue: "Nama role 2-100 karakter"})
 	}
 	if requireCode {

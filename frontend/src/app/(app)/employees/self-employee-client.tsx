@@ -46,14 +46,15 @@ export function SelfEmployeeClient({
   const [error, setError] = useState<string | null>(null);
   const [tab, setTab] = useState<Tab>("profile");
 
-  const load = useCallback(async () => {
+  const load = useCallback(async (signal?: AbortSignal) => {
     setLoading(true);
     try {
-      const { data } = await api<EmployeeDetail>("/employees/me");
+      const { data } = await api<EmployeeDetail>("/employees/me", { signal });
       setEmp(data);
       setNotLinked(false);
       setError(null);
     } catch (e) {
+      if (e instanceof DOMException && e.name === "AbortError") return;
       if (e instanceof ApiError && e.status === 404) {
         setNotLinked(true);
         setError(null);
@@ -61,12 +62,14 @@ export function SelfEmployeeClient({
         setError(e instanceof ApiError ? e.message : "Gagal memuat data kepegawaian Anda.");
       }
     } finally {
-      setLoading(false);
+      if (!signal?.aborted) setLoading(false);
     }
   }, []);
 
   useEffect(() => {
-    load();
+    const ctrl = new AbortController();
+    load(ctrl.signal);
+    return () => ctrl.abort();
   }, [load]);
 
   if (loading && !emp) {

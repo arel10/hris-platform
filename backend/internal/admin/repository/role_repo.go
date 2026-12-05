@@ -42,6 +42,17 @@ func (r *Postgres) GetRole(ctx context.Context, id uuid.UUID) (*domain.Role, err
 	return &roles[0], nil
 }
 
+func (r *Postgres) GetRoleCode(ctx context.Context, id uuid.UUID) (string, error) {
+	var code string
+	err := r.q.QueryRow(ctx, `SELECT code FROM roles WHERE id=$1`, id).Scan(&code)
+	return code, mapPGError(err)
+}
+
+func (r *Postgres) LockRoleForUpdate(ctx context.Context, id uuid.UUID) error {
+	var dummy uuid.UUID
+	return mapPGError(r.q.QueryRow(ctx, `SELECT id FROM roles WHERE id=$1 FOR UPDATE`, id).Scan(&dummy))
+}
+
 func (r *Postgres) loadRoles(ctx context.Context, id *uuid.UUID) ([]domain.Role, error) {
 	rows, err := r.q.Query(ctx, `
 		SELECT r.id, r.code, r.name, r.requires_2fa, r.is_system, COALESCE(uc.cnt, 0)

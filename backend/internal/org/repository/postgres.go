@@ -69,7 +69,7 @@ func filterWhere(f domain.ListFilter, alias string, textCols ...string) (string,
 		args = append(args, "%"+escapeLike(s)+"%")
 		parts := make([]string, len(textCols))
 		for i, c := range textCols {
-			parts[i] = fmt.Sprintf("%s.%s ILIKE $%d", alias, c, len(args))
+			parts[i] = fmt.Sprintf(`%s.%s ILIKE $%d ESCAPE '\'`, alias, c, len(args))
 		}
 		conds = append(conds, "("+strings.Join(parts, " OR ")+")")
 	}

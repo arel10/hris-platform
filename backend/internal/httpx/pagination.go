@@ -11,6 +11,7 @@ const (
 	DefaultPage    = 1
 	DefaultPerPage = 20
 	MaxPerPage     = 100
+	MaxPage        = 10_000
 )
 
 // PageRequest menampung parameter paginasi standar untuk seluruh endpoint list.
@@ -19,17 +20,26 @@ type PageRequest struct {
 	PerPage int
 }
 
-// Offset menghitung nilai OFFSET SQL berdasarkan halaman aktif.
+// Offset menghitung nilai OFFSET SQL berdasarkan halaman aktif dengan batas anti-overflow.
 func (p PageRequest) Offset() int {
-	return (p.Page - 1) * p.PerPage
+	page := min(max(p.Page, 1), MaxPage)
+	per := min(max(p.PerPage, 1), MaxPerPage)
+	return (page - 1) * per
 }
 
 // Meta membangun struktur metadata paginasi standar sesuai REST API Specification.
 func (p PageRequest) Meta(total int) map[string]any {
-	pages := (total + p.PerPage - 1) / p.PerPage
+	per := p.PerPage
+	if per < 1 {
+		per = DefaultPerPage
+	}
+	pages := 0
+	if total > 0 {
+		pages = (total + per - 1) / per
+	}
 	return map[string]any{
 		"page":        p.Page,
-		"per_page":    p.PerPage,
+		"per_page":    per,
 		"total_items": total,
 		"total_pages": pages,
 	}
@@ -42,6 +52,9 @@ func ParsePaging(r *http.Request) PageRequest {
 	per, _ := strconv.Atoi(q.Get("per_page"))
 	if page < 1 {
 		page = DefaultPage
+	}
+	if page > MaxPage {
+		page = MaxPage
 	}
 	if per < 1 {
 		per = DefaultPerPage

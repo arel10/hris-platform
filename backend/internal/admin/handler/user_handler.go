@@ -27,7 +27,7 @@ func (h *Handler) createUser(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	actor := rbac.PrincipalFrom(r.Context())
-	res, err := h.svc.CreateUser(r.Context(), actor.UserID, in)
+	res, err := h.svc.CreateUser(r.Context(), actor.UserID, actor.RoleCode, in)
 	if err != nil {
 		httpx.Fail(w, r, err)
 		return
@@ -62,13 +62,13 @@ func (h *Handler) reset2FA(w http.ResponseWriter, r *http.Request) {
 	}
 	if err := httpx.DecodeJSON(r, &in); err != nil {
 		if id == actor.UserID {
-			httpx.Fail(w, r, h.svc.Reset2FA(r.Context(), actor.UserID, id, ""))
+			httpx.Fail(w, r, h.svc.Reset2FA(r.Context(), actor.UserID, actor.RoleCode, id, ""))
 			return
 		}
-		httpx.Fail(w, r, httpx.Validation(httpx.Detail{Field: "reason", Issue: "Alasan/bukti verifikasi identitas wajib diisi (min 5 karakter)"}))
+		httpx.Fail(w, r, httpx.Validation(httpx.Detail{Field: "reason", Issue: "Alasan/bukti verifikasi identitas wajib diisi (5-500 karakter)"}))
 		return
 	}
-	if err := h.svc.Reset2FA(r.Context(), actor.UserID, id, in.Reason); err != nil {
+	if err := h.svc.Reset2FA(r.Context(), actor.UserID, actor.RoleCode, id, in.Reason); err != nil {
 		httpx.Fail(w, r, err)
 		return
 	}
@@ -89,7 +89,7 @@ func (h *Handler) setUserStatus(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	actor := rbac.PrincipalFrom(r.Context())
-	if err := h.svc.SetUserStatus(r.Context(), actor.UserID, id, in.Status); err != nil {
+	if err := h.svc.SetUserStatus(r.Context(), actor.UserID, actor.RoleCode, id, in.Status); err != nil {
 		httpx.Fail(w, r, err)
 		return
 	}
@@ -110,7 +110,7 @@ func (h *Handler) setUserRole(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	actor := rbac.PrincipalFrom(r.Context())
-	if err := h.svc.SetUserRole(r.Context(), actor.UserID, id, in.RoleID); err != nil {
+	if err := h.svc.SetUserRole(r.Context(), actor.UserID, actor.RoleCode, id, in.RoleID); err != nil {
 		httpx.Fail(w, r, err)
 		return
 	}

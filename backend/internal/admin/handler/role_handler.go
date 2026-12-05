@@ -38,7 +38,7 @@ func (h *Handler) createRole(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	actor := rbac.PrincipalFrom(r.Context())
-	role, err := h.svc.CreateRole(r.Context(), actor.UserID, in)
+	role, err := h.svc.CreateRole(r.Context(), actor.UserID, actor.RoleCode, in)
 	if err != nil {
 		httpx.Fail(w, r, err)
 		return
@@ -58,7 +58,7 @@ func (h *Handler) updateRole(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	actor := rbac.PrincipalFrom(r.Context())
-	role, err := h.svc.UpdateRole(r.Context(), actor.UserID, id, in)
+	role, err := h.svc.UpdateRole(r.Context(), actor.UserID, actor.RoleCode, id, in)
 	if err != nil {
 		httpx.Fail(w, r, err)
 		return

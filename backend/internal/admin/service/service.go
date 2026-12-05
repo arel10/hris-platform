@@ -27,10 +27,30 @@ func (s *Service) ListPermissions(ctx context.Context) ([]domain.Permission, err
 	return s.repo.ListPermissions(ctx)
 }
 
-func (s *Service) ListAuditLogs(ctx context.Context, scope rbac.ResolvedScope, filter domain.AuditFilter, page httpx.PageRequest) (domain.PageResult[domain.AuditLog], error) {
-	// Scope LIMITED hanya boleh melihat log domain bisnis, bukan log keamanan/administrasi akses.
-	if scope.Type == rbac.ScopeLimited {
+func (s *Service) ListAuditLogs(ctx context.Context, actor *rbac.Principal, scope rbac.ResolvedScope, filter domain.AuditFilter, page httpx.PageRequest) (domain.PageResult[domain.AuditLog], error) {
+	switch scope.Type {
+	case rbac.ScopeAll:
+		// Akses penuh (Super Admin / Director).
+	case rbac.ScopeLimited:
+		// Scope LIMITED dilarang melihat log keamanan/administrasi akses dan PII/payroll/dokumen karyawan di luar wewenang.
 		filter.ExcludeSecurityDomains = true
+		if actor == nil || actor.ScopeFor("employee.read") != rbac.ScopeAll {
+			filter.ExcludeEmployeePII = true
+			if actor != nil {
+				empScope := actor.ScopeFor("employee.read")
+				if empScope == rbac.ScopeDirectReports || empScope == rbac.ScopeDepartment || empScope == rbac.ScopeSelf {
+					rs := rbac.ResolvedScope{
+						Type:         empScope,
+						EmployeeID:   actor.EmployeeID,
+						DepartmentID: actor.DepartmentID,
+					}
+					filter.EmployeeScope = &rs
+				}
+			}
+		}
+	default:
+		// Fail-closed: scope selain ALL/LIMITED ditolak agar tidak jatuh ke akses penuh.
+		return domain.PageResult[domain.AuditLog]{}, httpx.ErrForbidden
 	}
 	return s.repo.ListAuditLogs(ctx, filter, page)
 }

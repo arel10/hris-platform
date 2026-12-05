@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"mime"
 	"net/url"
 	"strings"
 	"time"
@@ -44,6 +45,9 @@ func NewMinIO(cfg Config) (*MinIO, error) {
 	if strings.TrimSpace(cfg.Endpoint) == "" {
 		return nil, ErrNotConfigured
 	}
+	if strings.TrimSpace(cfg.Bucket) == "" {
+		return nil, errors.New("bucket object storage wajib diisi")
+	}
 	region := cfg.Region
 	if region == "" {
 		region = "us-east-1"
@@ -77,10 +81,15 @@ func (m *MinIO) Put(ctx context.Context, key string, data []byte, contentType st
 	return err
 }
 
-// PresignGet membuat URL unduh sementara (3-5 menit); nama file dipaksa lewat Content-Disposition.
+// PresignGet membuat URL unduh sementara (3-5 menit); nama file dipaksa lewat Content-Disposition RFC 5987.
 func (m *MinIO) PresignGet(ctx context.Context, key, downloadName string, ttl time.Duration) (string, error) {
 	params := url.Values{}
-	params.Set("response-content-disposition", `attachment; filename="`+sanitizeFilename(downloadName)+`"`)
+	clean := sanitizeFilename(downloadName)
+	cd := mime.FormatMediaType("attachment", map[string]string{"filename": clean})
+	if cd == "" {
+		cd = `attachment; filename="document"`
+	}
+	params.Set("response-content-disposition", cd)
 	u, err := m.presign.PresignedGetObject(ctx, m.bucket, key, ttl, params)
 	if err != nil {
 		return "", err
@@ -95,14 +104,21 @@ func (m *MinIO) Delete(ctx context.Context, key string) error {
 func sanitizeFilename(n string) string {
 	out := make([]rune, 0, len(n))
 	for _, r := range n {
+		if r < 32 || r == 127 {
+			continue
+		}
 		switch r {
-		case '"', '\\', '\r', '\n', '/':
+		case '"', '\\', '/', ';':
 			out = append(out, '_')
 		default:
 			out = append(out, r)
 		}
 	}
-	return string(out)
+	s := strings.TrimSpace(string(out))
+	if s == "" {
+		return "document"
+	}
+	return s
 }
 
 // Unavailable adalah ObjectStore pengganti saat MinIO tidak dikonfigurasi; semua operasi gagal dengan ErrNotConfigured.

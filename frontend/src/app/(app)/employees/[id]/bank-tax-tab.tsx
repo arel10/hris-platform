@@ -41,29 +41,27 @@ export function BankTaxTab({ employeeId, canUpdate }: Props) {
   const [editing, setEditing] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [modalErr, setModalErr] = useState<string | null>(null);
   const [info, setInfo] = useState<string | null>(null);
 
   const [form, setForm] = useState(EMPTY_FORM);
 
   useEffect(() => {
-    let alive = true;
+    const ctrl = new AbortController();
     setLoading(true);
-    api<BankTax>(`/employees/${employeeId}/bank-tax`)
+    api<BankTax>(`/employees/${employeeId}/bank-tax`, { signal: ctrl.signal })
       .then((res) => {
-        if (!alive) return;
         setData(res.data);
         setError(null);
       })
       .catch((e) => {
-        if (!alive) return;
+        if (e instanceof DOMException && e.name === "AbortError") return;
         setError(e instanceof ApiError ? e.message : "Gagal memuat data rekening & pajak.");
       })
       .finally(() => {
-        if (alive) setLoading(false);
+        if (!ctrl.signal.aborted) setLoading(false);
       });
-    return () => {
-      alive = false;
-    };
+    return () => ctrl.abort();
   }, [employeeId]);
 
   function startEdit() {
@@ -82,15 +80,22 @@ export function BankTaxTab({ employeeId, canUpdate }: Props) {
           }
         : EMPTY_FORM,
     );
-    setError(null);
+    setModalErr(null);
     setInfo(null);
     setEditing(true);
+  }
+
+  function closeEdit() {
+    if (busy) return;
+    setEditing(false);
+    setForm(EMPTY_FORM);
+    setModalErr(null);
   }
 
   async function save(e: React.FormEvent) {
     e.preventDefault();
     setBusy(true);
-    setError(null);
+    setModalErr(null);
     setInfo(null);
     try {
       const res = await api<BankTax>(`/employees/${employeeId}/bank-tax`, {
@@ -99,9 +104,10 @@ export function BankTaxTab({ employeeId, canUpdate }: Props) {
       });
       setData(res.data);
       setEditing(false);
+      setForm(EMPTY_FORM);
       setInfo("Data rekening bank, pajak, dan BPJS berhasil disimpan terenkripsi.");
     } catch (err) {
-      setError(err instanceof ApiError ? (err.details[0]?.issue ?? err.message) : "Gagal menyimpan data.");
+      setModalErr(err instanceof ApiError ? (err.details[0]?.issue ?? err.message) : "Gagal menyimpan data.");
     } finally {
       setBusy(false);
     }
@@ -153,7 +159,7 @@ export function BankTaxTab({ employeeId, canUpdate }: Props) {
         </div>
       </div>
 
-      {data && !editing ? (
+      {data ? (
         <div className="grid gap-4 lg:grid-cols-3">
           <section className="card p-5 sm:p-6 lg:col-span-2">
             <h3 className="flex items-center gap-2 text-[15px] font-semibold text-ink">
@@ -192,7 +198,7 @@ export function BankTaxTab({ employeeId, canUpdate }: Props) {
             </dl>
           </section>
         </div>
-      ) : !editing ? (
+      ) : (
         <div className="card">
           <EmptyState
             icon={<IconWallet size={22} />}
@@ -208,7 +214,7 @@ export function BankTaxTab({ employeeId, canUpdate }: Props) {
             }
           />
         </div>
-      ) : null}
+      )}
 
       <Modal
         open={editing}
@@ -216,10 +222,10 @@ export function BankTaxTab({ employeeId, canUpdate }: Props) {
         title={data?.has_bank ? "Ubah data rekening & pajak" : "Lengkapi data rekening & pajak"}
         description="Data disimpan terenkripsi. Perubahan akan tercatat di Audit Log."
         icon={<IconWallet size={17} />}
-        onClose={() => setEditing(false)}
+        onClose={closeEdit}
         footer={
           <>
-            <button type="button" className="btn-secondary" onClick={() => setEditing(false)}>
+            <button type="button" className="btn-secondary" disabled={busy} onClick={closeEdit}>
               Batal
             </button>
             <button type="submit" form="bank-tax-form" className="btn-primary" disabled={busy}>
@@ -343,7 +349,7 @@ export function BankTaxTab({ employeeId, canUpdate }: Props) {
             </div>
           </fieldset>
 
-          <FormError message={error} />
+          <FormError message={modalErr} />
         </form>
       </Modal>
     </div>

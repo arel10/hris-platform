@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"net/http"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/google/uuid"
@@ -111,7 +112,11 @@ func normDate(v string) string {
 }
 
 func (s *Service) Import(ctx context.Context, actor Actor, data io.Reader, dryRun bool) (*ImportResult, error) {
-	f, err := excelize.OpenReader(data)
+	// Batasi dekompresi ZIP/XML untuk mencegah ZIP bomb saat membaca berkas Excel.
+	f, err := excelize.OpenReader(data, excelize.Options{
+		UnzipSizeLimit:    32 << 20,
+		UnzipXMLSizeLimit: 16 << 20,
+	})
 	if err != nil {
 		return nil, httpx.Validation(httpx.Detail{Field: "file", Issue: "File bukan Excel (.xlsx) yang valid"})
 	}
@@ -120,12 +125,26 @@ func (s *Service) Import(ctx context.Context, actor Actor, data io.Reader, dryRu
 	if len(sheets) == 0 {
 		return nil, httpx.Validation(httpx.Detail{Field: "file", Issue: "Workbook kosong"})
 	}
-	rows, err := f.GetRows(sheets[0])
-	if err != nil || len(rows) < 2 {
-		return nil, httpx.Validation(httpx.Detail{Field: "file", Issue: "Tidak ada baris data pada sheet pertama"})
+	iter, err := f.Rows(sheets[0])
+	if err != nil {
+		return nil, httpx.Validation(httpx.Detail{Field: "file", Issue: "Tidak dapat membaca sheet pertama"})
 	}
-	if len(rows)-1 > MaxImportRows {
-		return nil, httpx.Validation(httpx.Detail{Field: "file", Issue: fmt.Sprintf("Maksimal %d baris data per import", MaxImportRows)})
+	defer iter.Close()
+
+	var rows [][]string
+	for iter.Next() {
+		r, rerr := iter.Columns()
+		if rerr != nil {
+			return nil, httpx.Validation(httpx.Detail{Field: "file", Issue: "Gagal membaca baris Excel"})
+		}
+		rows = append(rows, r)
+		// Berhenti dini bila melebihi header + MaxImportRows agar memori tetap terkendali.
+		if len(rows) > MaxImportRows+1 {
+			return nil, httpx.Validation(httpx.Detail{Field: "file", Issue: fmt.Sprintf("Maksimal %d baris data per import", MaxImportRows)})
+		}
+	}
+	if len(rows) < 2 {
+		return nil, httpx.Validation(httpx.Detail{Field: "file", Issue: "Tidak ada baris data pada sheet pertama"})
 	}
 	col := map[string]int{}
 	for i, h := range rows[0] {
@@ -140,16 +159,25 @@ func (s *Service) Import(ctx context.Context, actor Actor, data io.Reader, dryRu
 	if len(missing) > 0 {
 		return nil, httpx.Validation(missing...)
 	}
-
-	refs, err := s.repo.LoadRefs(ctx)
-	if err != nil {
-		return nil, err
-	}
 	get := func(r []string, name string) string {
 		if i, ok := col[name]; ok && i < len(r) {
 			return strings.TrimSpace(r[i])
 		}
 		return ""
+	}
+
+	// Kumpulkan hanya manager_code yang muncul di file agar LoadRefs tidak memindai seluruh tabel employees.
+	mgrSet := map[string]bool{}
+	var mgrCodes []string
+	for _, r := range rows[1:] {
+		if mc := strings.ToUpper(get(r, "manager_code")); mc != "" && !mgrSet[mc] {
+			mgrSet[mc] = true
+			mgrCodes = append(mgrCodes, mc)
+		}
+	}
+	refs, err := s.repo.LoadRefs(ctx, mgrCodes)
+	if err != nil {
+		return nil, err
 	}
 
 	res := &ImportResult{DryRun: dryRun, Errors: []ImportRowError{}}
@@ -196,10 +224,12 @@ func (s *Service) Import(ctx context.Context, actor Actor, data io.Reader, dryRu
 		in.DepartmentID = lookup(refs.Departments, get(r, "department_code"), "department_code", "Departemen")
 		in.PositionID = lookup(refs.Positions, get(r, "position_code"), "position_code", "Jabatan")
 		in.OfficeLocationID = lookup(refs.Offices, get(r, "office_code"), "office_code", "Lokasi kantor")
-		if rc := get(r, "role_code"); rc != "" {
+		if rc := strings.ToUpper(get(r, "role_code")); rc != "" {
 			if !actor.CanAssignRole {
 				addErr("role_code", "Hanya administrator sistem yang dapat menentukan role")
-			} else if id, ok := refs.Roles[strings.ToUpper(rc)]; ok {
+			} else if rc == "SUPER_ADMIN" && !actor.IsSuperAdmin {
+				addErr("role_code", "Hanya Super Admin yang dapat menetapkan role SUPER_ADMIN")
+			} else if id, ok := refs.Roles[rc]; ok {
 				in.RoleID = &id
 			} else {
 				addErr("role_code", "Role '"+rc+"' tidak ditemukan")
@@ -322,15 +352,44 @@ func (s *Service) Import(ctx context.Context, actor Actor, data io.Reader, dryRu
 		return res, nil
 	}
 
-	// Commit atomik dalam 1 batch (pgx.Batch): nol N+1 query untuk ratusan karyawan.
+	// Enkripsi & hitung blind index sebelum membuka transaksi DB untuk mempersingkat durasi kunci transaksi.
 	defaultRoleID, ok := refs.Roles["EMPLOYEE"]
 	if !ok {
 		return nil, fmt.Errorf("role default EMPLOYEE tidak ditemukan")
 	}
+	type preparedRow struct {
+		p       *importRow
+		roleID  uuid.UUID
+		emID    uuid.UUID
+		nikEnc  []byte
+		nikHash *string
+	}
+	prepared := make([]preparedRow, 0, len(valid))
+	for _, p := range valid {
+		roleID := defaultRoleID
+		if p.in.RoleID != nil {
+			roleID = *p.in.RoleID
+		}
+		enc, err := s.encrypt(p.empID, "national_id", p.in.NationalID)
+		if err != nil {
+			return nil, fmt.Errorf("baris %d: %w", p.rowNo, err)
+		}
+		var hash *string
+		if p.in.NationalID != "" {
+			h := s.cipher.BlindIndex(p.in.NationalID)
+			hash = &h
+		}
+		emID, err := uuid.NewV7()
+		if err != nil {
+			return nil, err
+		}
+		prepared = append(prepared, preparedRow{p: p, roleID: roleID, emID: emID, nikEnc: enc, nikHash: hash})
+	}
+
 	err = s.repo.WithTx(ctx, func(tx domain.Repository) error {
 		needCodes := 0
-		for _, p := range valid {
-			if p.in.EmployeeCode == "" {
+		for _, pr := range prepared {
+			if pr.p.in.EmployeeCode == "" {
 				needCodes++
 			}
 		}
@@ -339,42 +398,29 @@ func (s *Service) Import(ctx context.Context, actor Actor, data io.Reader, dryRu
 			return err
 		}
 		autoIdx := 0
-		batchRows := make([]domain.BulkImportRow, 0, len(valid))
-		for _, p := range valid {
+		batchRows := make([]domain.BulkImportRow, 0, len(prepared))
+		for _, pr := range prepared {
+			p := pr.p
 			code := p.in.EmployeeCode
 			if code == "" {
 				code = autoCodes[autoIdx]
 				autoIdx++
 			}
-			roleID := defaultRoleID
-			if p.in.RoleID != nil {
-				roleID = *p.in.RoleID
-			}
-			enc, err := s.encrypt(p.empID, "national_id", p.in.NationalID)
-			if err != nil {
-				return fmt.Errorf("baris %d: %w", p.rowNo, err)
-			}
-			var hash *string
-			if p.in.NationalID != "" {
-				h := s.cipher.BlindIndex(p.in.NationalID)
-				hash = &h
-			}
-			emID, _ := uuid.NewV7()
 			batchRows = append(batchRows, domain.BulkImportRow{
 				UserID:   p.userID,
-				RoleID:   roleID,
+				RoleID:   pr.roleID,
 				Email:    p.in.Email,
 				FullName: p.in.FullName,
 				Employee: domain.NewEmployee{
 					ID: p.empID, UserID: p.userID, Code: code, FullName: p.in.FullName,
-					NationalIDEnc: enc, NationalIDHash: hash, PersonalEmail: strPtr(p.in.PersonalEmail),
+					NationalIDEnc: pr.nikEnc, NationalIDHash: pr.nikHash, PersonalEmail: strPtr(p.in.PersonalEmail),
 					Phone: p.in.PhoneNumber, BirthDate: p.in.BirthDateT, Gender: strPtr(p.in.Gender),
 					Marital: strPtr(p.in.MaritalStatus), Address: p.in.Address,
 					EmergencyName: p.in.EmergencyContactName, EmergencyPhone: p.in.EmergencyContactPhone,
 					JoinDate: p.in.JoinDateT, Status: p.in.EmploymentStatus,
 				},
 				Employment: domain.NewEmployment{
-					ID: emID, EmployeeID: p.empID, DepartmentID: p.in.DepartmentID, PositionID: p.in.PositionID,
+					ID: pr.emID, EmployeeID: p.empID, DepartmentID: p.in.DepartmentID, PositionID: p.in.PositionID,
 					OfficeLocationID: p.in.OfficeLocationID, ManagerID: p.in.ManagerID, Type: p.in.EmploymentType,
 					Start: p.in.JoinDateT, End: p.in.EffectiveEndDateT, Current: true, Reason: "ONBOARDING",
 				},
@@ -399,19 +445,48 @@ func (s *Service) Import(ctx context.Context, actor Actor, data io.Reader, dryRu
 	for i, p := range valid {
 		targets[i] = target{p.userID, p.in.Email, p.in.FullName}
 	}
-	// Email aktivasi dikirim di latar belakang (terlacak WaitGroup agar graceful shutdown tidak memotong kiriman).
-	bg, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Minute)
+	// Email aktivasi dikirim di latar belakang menggunakan worker pool terbatas yang patuh pada shutdown (bgCtx).
+	parentCtx := s.bgCtx
+	if parentCtx == nil {
+		parentCtx = context.Background()
+	}
+	bg, cancel := context.WithTimeout(parentCtx, 15*time.Minute)
 	s.bgWG.Add(1)
 	go func() {
 		defer s.bgWG.Done()
 		defer cancel()
-		failed := 0
+		jobs := make(chan target)
+		const workers = 4
+		var failed int64
+		var mu sync.Mutex
+		var wg sync.WaitGroup
+		for range min(workers, len(targets)) {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				for t := range jobs {
+					if bg.Err() != nil {
+						return
+					}
+					if !s.sendActivation(bg, t.id, t.email, t.name) {
+						mu.Lock()
+						failed++
+						mu.Unlock()
+					}
+				}
+			}()
+		}
+	sendLoop:
 		for _, t := range targets {
-			if !s.sendActivation(bg, t.id, t.email, t.name) {
-				failed++
+			select {
+			case jobs <- t:
+			case <-bg.Done():
+				break sendLoop
 			}
 		}
-		slog.Info("email aktivasi import selesai", "total", len(targets), "gagal", failed)
+		close(jobs)
+		wg.Wait()
+		slog.Info("email aktivasi import selesai", "total", len(targets), "gagal", failed, "canceled", bg.Err() != nil)
 	}()
 	return res, nil
 }

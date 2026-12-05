@@ -1,6 +1,13 @@
 import type { ReactNode } from "react";
-import Link from "next/link";
-import { IconAlertTriangle, IconCheckCircle, IconChevronLeft, IconChevronRight, IconInfo, IconX } from "./icons";
+import {
+  IconAlertTriangle,
+  IconCheckCircle,
+  IconChevronLeft,
+  IconChevronRight,
+  IconInfo,
+  IconSearch,
+  IconX,
+} from "./icons";
 
 /* ---------------------------------- tones --------------------------------- */
 
@@ -32,39 +39,6 @@ const TONE_DOT: Record<Tone, string> = {
   danger: "bg-red-500",
   neutral: "bg-zinc-400",
 };
-
-export function statusTone(value: string): Tone {
-  switch (value) {
-    case "ACTIVE":
-    case "PRESENT":
-    case "APPROVED":
-    case "LOCKED":
-    case "VERIFIED":
-    case "CALCULATED":
-      return "success";
-    case "PROBATION":
-    case "LATE":
-    case "PENDING_ACTIVATION":
-    case "PENDING_MANAGER":
-    case "INCOMPLETE":
-    case "WARNING":
-      return "warning";
-    case "TERMINATED":
-    case "ABSENT":
-    case "REJECTED":
-    case "DISABLED":
-    case "ERROR":
-      return "danger";
-    case "ON_LEAVE":
-    case "PENDING_HR":
-    case "INFO":
-    case "WFH":
-    case "FIELD":
-      return "info";
-    default:
-      return "neutral";
-  }
-}
 
 /* -------------------------------- page header ------------------------------ */
 
@@ -119,7 +93,7 @@ export function StatusBadge({
 
 /* --------------------------------- avatars -------------------------------- */
 
-export function initials(name: string): string {
+function initials(name: string): string {
   const clean = name.trim();
   if (!clean) return "?";
   const parts = clean.split(/\s+/).filter(Boolean);
@@ -372,7 +346,7 @@ export function SearchField({
   return (
     <div className={`relative ${className}`}>
       <span className="pointer-events-none absolute left-3.5 top-1/2 -translate-y-1/2 text-faint">
-        <IconSearchInline />
+        <IconSearch size={16} />
       </span>
       <input
         className="input pl-10"
@@ -382,43 +356,5 @@ export function SearchField({
         onChange={(e) => onChange(e.target.value)}
       />
     </div>
-  );
-}
-
-function IconSearchInline() {
-  return (
-    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" aria-hidden="true">
-      <circle cx="10.8" cy="10.8" r="6.3" />
-      <path d="m16 16 4.3 4.3" />
-    </svg>
-  );
-}
-
-export function shortDate(value?: string | null): string {
-  if (!value) return "—";
-  const d = new Date(value);
-  if (Number.isNaN(d.getTime())) return value;
-  return new Intl.DateTimeFormat("id-ID", { day: "2-digit", month: "short", year: "numeric" }).format(d);
-}
-
-export function dateTime(value?: string | null): string {
-  if (!value) return "—";
-  const d = new Date(value);
-  if (Number.isNaN(d.getTime())) return value;
-  return new Intl.DateTimeFormat("id-ID", {
-    day: "2-digit",
-    month: "short",
-    year: "numeric",
-    hour: "2-digit",
-    minute: "2-digit",
-  }).format(d);
-}
-
-export function LinkButton({ href, children, variant = "secondary" }: { href: string; children: ReactNode; variant?: "primary" | "secondary" | "ghost" }) {
-  const cls = variant === "primary" ? "btn-primary" : variant === "ghost" ? "btn-ghost" : "btn-secondary";
-  return (
-    <Link href={href} className={cls}>
-      {children}
-    </Link>
   );
 }

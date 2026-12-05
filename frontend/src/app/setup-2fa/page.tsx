@@ -1,5 +1,6 @@
 "use client";
 
+import Link from "next/link";
 import { useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import QRCode from "qrcode";
@@ -16,9 +17,17 @@ export default function Setup2FAPage() {
   const [recovery, setRecovery] = useState<string[] | null>(null);
   const [saved, setSaved] = useState(false);
   const [copied, setCopied] = useState(false);
+  const [copyErr, setCopyErr] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const started = useRef(false);
+  const copyTimer = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (copyTimer.current !== null) window.clearTimeout(copyTimer.current);
+    };
+  }, []);
 
   useEffect(() => {
     if (started.current) return; // hindari double-invoke pada React strict mode (setiap setup menimpa secret)
@@ -43,6 +52,9 @@ export default function Setup2FAPage() {
         method: "POST",
         body: { code },
       });
+      setSecret("");
+      setQr("");
+      setCode("");
       setRecovery(data.recovery_codes);
     } catch (err) {
       setError(err instanceof ApiError ? err.message : "Gagal memverifikasi kode.");
@@ -74,14 +86,21 @@ export default function Setup2FAPage() {
           type="button"
           className="btn-secondary mt-3 w-full"
           onClick={async () => {
-            await navigator.clipboard.writeText(recovery.join("\n"));
-            setCopied(true);
-            window.setTimeout(() => setCopied(false), 2000);
+            setCopyErr(null);
+            try {
+              await navigator.clipboard.writeText(recovery.join("\n"));
+              setCopied(true);
+              if (copyTimer.current !== null) window.clearTimeout(copyTimer.current);
+              copyTimer.current = window.setTimeout(() => setCopied(false), 2000);
+            } catch {
+              setCopyErr("Gagal menyalin otomatis. Pilih dan salin kode secara manual.");
+            }
           }}
         >
           {copied ? <IconCheckCircle size={15} /> : <IconCopy size={15} />}
           {copied ? "Tersalin" : "Salin semua kode"}
         </button>
+        <FormError message={copyErr} />
 
         <label className="mt-4 flex items-start gap-2.5 rounded-xl border border-line bg-subtle/60 px-3.5 py-3 text-[13px] leading-relaxed text-muted">
           <input
@@ -149,6 +168,11 @@ export default function Setup2FAPage() {
           <IconShield size={15} />
           {busy ? "Memverifikasi…" : "Konfirmasi & aktifkan"}
         </button>
+        {error && !secret && (
+          <Link href="/login" className="btn-secondary w-full">
+            Kembali ke halaman masuk
+          </Link>
+        )}
       </form>
 
       <p className="mt-4 flex items-start gap-2 text-[11px] leading-relaxed text-faint">

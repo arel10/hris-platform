@@ -147,6 +147,17 @@ func (f *fakeRepo) Get(_ context.Context, _ rbac.ResolvedScope, id uuid.UUID) (*
 	}
 	return &cp, nil
 }
+func (f *fakeRepo) ExistsScoped(_ context.Context, _ rbac.ResolvedScope, id uuid.UUID) (bool, error) {
+	_, ok := f.employees[id]
+	return ok, nil
+}
+func (f *fakeRepo) LockEmployeeForUpdate(_ context.Context, id uuid.UUID) (uuid.UUID, string, string, error) {
+	d, ok := f.employees[id]
+	if !ok {
+		return uuid.Nil, "", "", domain.ErrNotFound
+	}
+	return d.UserID, "EMPLOYEE", "", nil
+}
 func (f *fakeRepo) EmployeeIDByUser(_ context.Context, userID uuid.UUID) (uuid.UUID, error) {
 	for id, d := range f.employees {
 		if d.UserID == userID {
@@ -271,7 +282,7 @@ func (f *fakeRepo) SoftDeleteDocument(_ context.Context, employeeID, docID uuid.
 	}
 	return domain.ErrNotFound
 }
-func (f *fakeRepo) LoadRefs(context.Context) (*domain.Refs, error) { return f.refs, nil }
+func (f *fakeRepo) LoadRefs(context.Context, []string) (*domain.Refs, error) { return f.refs, nil }
 func (f *fakeRepo) FindExisting(context.Context, []string, []string, []string) (*domain.Existing, error) {
 	return f.existing, nil
 }
@@ -388,13 +399,13 @@ func TestCreateUpdateScopeAndStatus(t *testing.T) {
 		t.Fatalf("masking NIK salah: %v", res.Employee.NationalIDMasked)
 	}
 
-	// Scope LIMITED harus menyembunyikan data pribadi di Get dan List.
+	// Scope LIMITED harus menyembunyikan data pribadi & NationalIDMasked di Get dan tidak boleh memakai blind index NIK di List.
 	lim, err := svc.Get(ctx, rbac.ResolvedScope{Type: rbac.ScopeLimited}, res.Employee.ID)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !lim.Limited || lim.PhoneNumber != "" {
-		t.Fatalf("data LIMITED tidak diredaksi: %+v", lim)
+	if !lim.Limited || lim.PhoneNumber != "" || lim.NationalIDMasked != nil {
+		t.Fatalf("data LIMITED tidak diredaksi lengkap: %+v", lim)
 	}
 
 	repo.listItems = []domain.ListItem{{ID: res.Employee.ID, EmployeeCode: "EMP00001", FullName: "=CMD()", PhoneNumber: "081234567890"}}
@@ -402,11 +413,19 @@ func TestCreateUpdateScopeAndStatus(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if repo.lastFilter.NationalIDHash == "" || repo.lastFilter.Search != "" {
-		t.Fatal("pencarian 16 digit harus memakai blind index")
+	if repo.lastFilter.NationalIDHash != "" {
+		t.Fatal("scope LIMITED tidak boleh mendapat oracle pencarian blind index NIK")
 	}
 	if page.Items[0].PhoneNumber != "" {
 		t.Fatal("PhoneNumber harus kosong pada List scope LIMITED")
+	}
+
+	// Scope ALL tetap memakai blind index untuk pencarian NIK 16 digit.
+	if _, err := svc.List(ctx, allScope, domain.Filter{Search: "3171012345678901"}, httpx.PageRequest{Page: 1, PerPage: 20}); err != nil {
+		t.Fatal(err)
+	}
+	if repo.lastFilter.NationalIDHash == "" || repo.lastFilter.Search != "" {
+		t.Fatal("pencarian 16 digit pada scope ALL harus memakai blind index")
 	}
 
 	// Scope SELF hanya boleh mengubah field kontak.
@@ -423,10 +442,10 @@ func TestCreateUpdateScopeAndStatus(t *testing.T) {
 	}
 
 	// Self-offboarding dilarang; offboarding oleh HR menonaktifkan akun & mencabut token.
-	_, err = svc.ChangeStatus(ctx, res.Employee.UserID, allScope, res.Employee.ID, domain.StatusInput{Status: domain.StatusResigned, Reason: "Mengundurkan diri"})
+	_, err = svc.ChangeStatus(ctx, Actor{UserID: res.Employee.UserID}, allScope, res.Employee.ID, domain.StatusInput{Status: domain.StatusResigned, Reason: "Mengundurkan diri"})
 	expectAPIStatus(t, err, http.StatusForbidden, "SELF_MODIFY_FORBIDDEN")
 
-	_, err = svc.ChangeStatus(ctx, hr.UserID, allScope, res.Employee.ID, domain.StatusInput{Status: domain.StatusResigned, Reason: "Mengundurkan diri"})
+	_, err = svc.ChangeStatus(ctx, hr, allScope, res.Employee.ID, domain.StatusInput{Status: domain.StatusResigned, Reason: "Mengundurkan diri"})
 	if err != nil {
 		t.Fatal(err)
 	}

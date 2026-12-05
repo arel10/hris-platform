@@ -101,6 +101,7 @@ export function RolesClient() {
   const [query, setQuery] = useState("");
   const [creating, setCreating] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState(false);
+  const [pendingRoleId, setPendingRoleId] = useState<string | null>(null);
   const [newCode, setNewCode] = useState("");
   const [newName, setNewName] = useState("");
   const [error, setError] = useState<string | null>(null);
@@ -108,22 +109,29 @@ export function RolesClient() {
   const [busy, setBusy] = useState(false);
 
   const load = useCallback(
-    async (keep?: string) => {
-      const [r, p] = await Promise.all([api<Role[]>("/system/roles"), api<Perm[]>("/system/permissions")]);
+    async (keep?: string, signal?: AbortSignal) => {
+      const [r, p] = await Promise.all([
+        api<Role[]>("/system/roles", { signal }),
+        api<Perm[]>("/system/permissions", { signal }),
+      ]);
       setRoles(r.data);
       setPerms(p.data);
-      const id = keep ?? selectedId ?? r.data[0]?.id ?? null;
-      setSelectedId(id);
+      setSelectedId((cur) => keep ?? cur ?? r.data[0]?.id ?? null);
       if (p.data.length > 0) {
         setActiveModule((cur) => cur || p.data[0].module);
       }
     },
-    [selectedId],
+    [],
   );
 
   useEffect(() => {
-    load().catch((e) => setError(e.message));
-  }, []); // eslint-disable-line react-hooks/exhaustive-deps
+    const ctrl = new AbortController();
+    load(undefined, ctrl.signal).catch((e) => {
+      if (e instanceof DOMException && e.name === "AbortError") return;
+      setError(e instanceof ApiError ? e.message : "Gagal memuat daftar peran.");
+    });
+    return () => ctrl.abort();
+  }, [load]);
 
   const original = useMemo(() => roles.find((x) => x.id === selectedId) ?? null, [roles, selectedId]);
 
@@ -293,7 +301,14 @@ export function RolesClient() {
               type="button"
               role="tab"
               aria-selected={active}
-              onClick={() => setSelectedId(r.id)}
+              onClick={() => {
+                if (r.id === selectedId) return;
+                if (dirty) {
+                  setPendingRoleId(r.id);
+                } else {
+                  setSelectedId(r.id);
+                }
+              }}
               className={`flex shrink-0 items-center gap-2.5 rounded-xl border px-4 py-2.5 text-left transition-all ${
                 active
                   ? "border-ink bg-ink text-white shadow-xs"
@@ -699,6 +714,38 @@ export function RolesClient() {
         <div className="mt-4">
           <FormError message={error} />
         </div>
+      </Modal>
+
+      {/* Discard unsaved edits modal */}
+      <Modal
+        open={pendingRoleId !== null}
+        size="sm"
+        icon={<IconRefresh size={18} />}
+        eyebrow="Perubahan belum disimpan"
+        title="Buang perubahan peran ini?"
+        description="Anda memiliki perubahan izin yang belum disimpan. Pindah peran akan membuang perubahan tersebut."
+        onClose={() => setPendingRoleId(null)}
+        footer={
+          <>
+            <button type="button" className="btn-secondary" onClick={() => setPendingRoleId(null)}>
+              Tetap di sini
+            </button>
+            <button
+              type="button"
+              className="btn-danger"
+              onClick={() => {
+                if (pendingRoleId) setSelectedId(pendingRoleId);
+                setPendingRoleId(null);
+              }}
+            >
+              Buang &amp; pindah
+            </button>
+          </>
+        }
+      >
+        <p className="text-[13px] leading-relaxed text-muted">
+          Klik <strong>Simpan perubahan</strong> terlebih dahulu bila Anda ingin menyimpan konfigurasi izin saat ini.
+        </p>
       </Modal>
     </div>
   );

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"fmt"
+	"log/slog"
 	"strings"
 	"time"
 
@@ -64,9 +65,13 @@ func exportColumns(limited bool) []exportColumn {
 	return cols
 }
 
-// safeCell mencegah formula injection saat file dibuka di Excel/Sheets.
+// safeCell mencegah formula injection (termasuk awalan spasi/tab/newline/pipe) saat file dibuka di Excel/LibreOffice/Sheets.
 func safeCell(v string) string {
-	if v != "" && strings.ContainsRune("=+-@\t\r", rune(v[0])) {
+	trimmed := strings.TrimLeft(v, " \t\r\n")
+	if trimmed != "" && strings.ContainsRune("=+-@|", rune(trimmed[0])) {
+		return "'" + v
+	}
+	if v != "" && strings.ContainsRune("\t\r\n", rune(v[0])) {
 		return "'" + v
 	}
 	return v
@@ -80,7 +85,16 @@ func (s *Service) Export(ctx context.Context, actor uuid.UUID, scope rbac.Resolv
 	if format != "xlsx" && format != "pdf" {
 		return nil, httpx.Validation(httpx.Detail{Field: "format", Issue: "Gunakan xlsx atau pdf"})
 	}
-	s.normalizeFilter(&f)
+	// Batasi konkurensi pembuatan dokumen berat agar lonjakan export tidak memicu OOM.
+	if s.exportSem != nil {
+		select {
+		case s.exportSem <- struct{}{}:
+			defer func() { <-s.exportSem }()
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	}
+	s.normalizeFilter(&f, scope.Type != rbac.ScopeLimited)
 	items, err := s.repo.ListAll(ctx, scope, f, maxExportRows+1)
 	if err != nil {
 		return nil, err
@@ -106,8 +120,10 @@ func (s *Service) Export(ctx context.Context, actor uuid.UUID, scope rbac.Resolv
 		}
 		file = ExportFile{data, "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", "karyawan-" + stamp + ".xlsx"}
 	}
-	_ = s.repo.LogAudit(ctx, audit.Entry{ActorUserID: &actor, Action: "EMPLOYEE_EXPORTED", EntityType: "EMPLOYEE",
-		Severity: audit.SeverityHigh, NewValues: map[string]any{"format": format, "rows": len(items), "scope": string(scope.Type)}})
+	if err := s.repo.LogAudit(ctx, audit.Entry{ActorUserID: &actor, Action: "EMPLOYEE_EXPORTED", EntityType: "EMPLOYEE",
+		Severity: audit.SeverityHigh, NewValues: map[string]any{"format": format, "rows": len(items), "scope": string(scope.Type)}}); err != nil {
+		slog.Error("gagal mencatat audit EMPLOYEE_EXPORTED", "err", err, "actor", actor)
+	}
 	return &file, nil
 }
 

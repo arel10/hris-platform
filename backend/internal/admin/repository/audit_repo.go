@@ -67,7 +67,8 @@ func buildAuditWhere(f domain.AuditFilter) (string, []any) {
 		add("a.entity_id = $%d", *f.EntityID)
 	}
 	if f.Action != "" {
-		add("a.action = $%d", f.Action)
+		esc := strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`).Replace(f.Action)
+		add(`a.action ILIKE $%d ESCAPE '\'`, "%"+esc+"%")
 	}
 	if f.EntityType != "" {
 		add("a.entity_type = $%d", f.EntityType)
@@ -83,6 +84,22 @@ func buildAuditWhere(f domain.AuditFilter) (string, []any) {
 	}
 	if f.ExcludeSecurityDomains {
 		conds = append(conds, "a.entity_type NOT IN ('USER','ROLE','AUTH','PERMISSION')")
+	}
+	if f.ExcludeEmployeePII {
+		conds = append(conds, `a.action NOT IN (
+			'EMPLOYEE_UPDATED',
+			'EMPLOYEE_PAYROLL_INFO_READ',
+			'EMPLOYEE_PAYROLL_INFO_UPDATED',
+			'EMPLOYEE_DOCUMENT_UPLOADED',
+			'EMPLOYEE_DOCUMENT_DOWNLOADED',
+			'EMPLOYEE_DOCUMENT_DELETED',
+			'EMPLOYEE_STATUS_CHANGED'
+		)`)
+	}
+	if f.EmployeeScope != nil {
+		empCond, empArgs := f.EmployeeScope.SQLCondition("a.entity_id", len(args)+1)
+		args = append(args, empArgs...)
+		conds = append(conds, "(a.entity_type <> 'EMPLOYEE' OR ("+empCond+"))")
 	}
 	if len(conds) == 0 {
 		return "", args

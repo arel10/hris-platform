@@ -24,18 +24,28 @@ func (s *Service) Activate(ctx context.Context, token, newPassword string, accep
 	if err := security.ValidatePasswordPolicy(newPassword); err != nil {
 		return nil, nil, httpx.Validation(httpx.Detail{Field: "new_password", Issue: err.Error()})
 	}
+	tokenHash := security.HashToken(token)
+	// Validasi keberadaan token sebelum menjalankan Argon2id 64 MiB untuk mencegah DoS tanpa autentikasi.
+	valid, err := s.repo.HasValidActivationToken(ctx, tokenHash)
+	if err != nil {
+		return nil, nil, err
+	}
+	if !valid {
+		return nil, nil, errBadActivate
+	}
 	hash, err := security.HashPassword(newPassword)
 	if err != nil {
 		return nil, nil, err
 	}
 	var (
-		userID      uuid.UUID
-		requires2FA bool
-		tokens      *domain.SessionTokens
+		userID       uuid.UUID
+		requires2FA  bool
+		tokenVersion int
+		tokens       *domain.SessionTokens
 	)
 	err = s.repo.WithTx(ctx, func(tx domain.Repository) error {
 		var err error
-		userID, requires2FA, err = tx.ActivateUserByToken(ctx, security.HashToken(token), hash)
+		userID, requires2FA, tokenVersion, err = tx.ActivateUserByToken(ctx, tokenHash, hash)
 		if errors.Is(err, domain.ErrNotFound) {
 			return errBadActivate
 		}
@@ -56,7 +66,7 @@ func (s *Service) Activate(ctx context.Context, token, newPassword string, accep
 			return err
 		}
 		if requires2FA {
-			tokens, err = s.startSession(ctx, tx, userID, security.StageSetup2FA, nil)
+			tokens, err = s.startSession(ctx, tx, userID, security.StageSetup2FA, tokenVersion, nil)
 			return err
 		}
 		return nil
@@ -110,11 +120,14 @@ func (s *Service) ChangePassword(ctx context.Context, p *rbac.Principal, current
 		if err := tx.UpdatePasswordHash(ctx, u.ID, hash); err != nil {
 			return err
 		}
+		newVer, err := tx.BumpTokenVersion(ctx, u.ID)
+		if err != nil {
+			return err
+		}
 		if err := tx.RevokeAllUserTokens(ctx, u.ID); err != nil {
 			return err
 		}
-		var err error
-		tokens, err = s.startSession(ctx, tx, u.ID, p.Stage, nil)
+		tokens, err = s.startSession(ctx, tx, u.ID, p.Stage, newVer, nil)
 		if err != nil {
 			return err
 		}
@@ -142,7 +155,10 @@ func (s *Service) BootstrapSuperAdmin(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	id, _ := uuid.NewV7()
+	id, err := uuid.NewV7()
+	if err != nil {
+		return err
+	}
 	if err := s.repo.CreateBootstrapSuperAdmin(ctx, id, s.cfg.BootstrapEmail, s.cfg.BootstrapName, hash); err != nil {
 		return err
 	}

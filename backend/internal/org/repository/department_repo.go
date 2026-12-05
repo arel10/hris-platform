@@ -31,7 +31,7 @@ func (r *Postgres) ListDepartments(ctx context.Context, f domain.ListFilter, p h
 		return domain.PageResult[domain.Department]{}, err
 	}
 	args = append(args, p.PerPage, p.Offset())
-	rows, err := r.q.Query(ctx, deptSelect+where+fmt.Sprintf(` ORDER BY d.name LIMIT $%d OFFSET $%d`, len(args)-1, len(args)), args...)
+	rows, err := r.q.Query(ctx, deptSelect+where+fmt.Sprintf(` ORDER BY d.name, d.id LIMIT $%d OFFSET $%d`, len(args)-1, len(args)), args...)
 	if err != nil {
 		return domain.PageResult[domain.Department]{}, err
 	}
@@ -75,6 +75,11 @@ func (r *Postgres) UpdateDepartment(ctx context.Context, id uuid.UUID, in domain
 }
 
 func (r *Postgres) DepartmentWouldCycle(ctx context.Context, id, parentID uuid.UUID) (bool, error) {
+	// Advisory lock transaksional menserialisasi perubahan hierarki agar dua mutasi paralel tidak membentuk siklus A <-> B.
+	const deptHierarchyLockID int64 = 727274010
+	if _, err := r.q.Exec(ctx, `SELECT pg_advisory_xact_lock($1)`, deptHierarchyLockID); err != nil {
+		return false, err
+	}
 	var cycle bool
 	err := r.q.QueryRow(ctx, `
 		WITH RECURSIVE ancestors AS (

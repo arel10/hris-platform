@@ -6,6 +6,7 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"runtime"
 	"strings"
 	"sync"
 	"unicode"
@@ -25,20 +26,36 @@ const (
 	maxArgonMemoryKiB = 256 * 1024
 	maxArgonIter      = 10
 	maxArgonParallel  = 8
+	MaxPasswordBytes  = 128
 )
 
+// argonSem membatasi jumlah eksekusi Argon2id paralel agar lonjakan login tidak menyebabkan OOM (64 MiB/call).
+var argonSem = make(chan struct{}, max(2, min(8, runtime.GOMAXPROCS(0))))
+
+func runArgon2(password, salt []byte, iterations, memory uint32, threads uint8, keyLen uint32) []byte {
+	argonSem <- struct{}{}
+	defer func() { <-argonSem }()
+	return argon2.IDKey(password, salt, iterations, memory, threads, keyLen)
+}
+
 func HashPassword(password string) (string, error) {
+	if len(password) > MaxPasswordBytes {
+		return "", ErrWeakPassword
+	}
 	salt := make([]byte, argonSaltLen)
 	if _, err := rand.Read(salt); err != nil {
 		return "", err
 	}
-	key := argon2.IDKey([]byte(password), salt, argonIterations, argonMemoryKiB, argonParallelism, argonKeyLen)
+	key := runArgon2([]byte(password), salt, argonIterations, argonMemoryKiB, argonParallelism, argonKeyLen)
 	return fmt.Sprintf("$argon2id$v=%d$m=%d,t=%d,p=%d$%s$%s", argon2.Version,
 		argonMemoryKiB, argonIterations, argonParallelism,
 		base64.RawStdEncoding.EncodeToString(salt), base64.RawStdEncoding.EncodeToString(key)), nil
 }
 
 func VerifyPassword(password, encoded string) bool {
+	if len(password) > MaxPasswordBytes {
+		return false
+	}
 	parts := strings.Split(encoded, "$")
 	if len(parts) != 6 || parts[1] != "argon2id" {
 		return false
@@ -62,17 +79,25 @@ func VerifyPassword(password, encoded string) bool {
 	if err != nil || len(want) < 16 {
 		return false
 	}
-	got := argon2.IDKey([]byte(password), salt, uint32(t), uint32(m), p, uint32(len(want)))
+	got := runArgon2([]byte(password), salt, uint32(t), uint32(m), p, uint32(len(want)))
 	return subtle.ConstantTimeCompare(got, want) == 1
 }
 
 // dummyHash dihitung lazy agar tidak membebani waktu startup / test yang tidak memakai login.
 var getDummyHash = sync.OnceValue(func() string {
-	h, _ := HashPassword("dummy-password-for-timing")
+	h, err := HashPassword("dummy-password-for-timing")
+	if err != nil {
+		panic("gagal menyiapkan dummy hash: " + err.Error())
+	}
 	return h
 })
 
-func BurnPasswordCheck(password string) { VerifyPassword(password, getDummyHash()) }
+func BurnPasswordCheck(password string) {
+	if len(password) > MaxPasswordBytes {
+		password = password[:MaxPasswordBytes]
+	}
+	VerifyPassword(password, getDummyHash())
+}
 
 var ErrWeakPassword = errors.New("password minimal 10 karakter dan harus mengandung huruf besar, huruf kecil, serta angka atau simbol")
 

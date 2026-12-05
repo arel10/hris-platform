@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"strings"
 	"time"
@@ -49,14 +50,23 @@ func (s *Service) readBankTax(ctx context.Context, id uuid.UUID) (*domain.BankTa
 
 // GetBankTax mendekripsi data finansial. Setiap pembacaan dicatat di audit log (kepatuhan UU PDP).
 func (s *Service) GetBankTax(ctx context.Context, actor uuid.UUID, scope rbac.ResolvedScope, id uuid.UUID) (*domain.BankTax, error) {
-	if _, err := s.repo.Get(ctx, scope, id); err != nil {
+	if scope.Type == rbac.ScopeLimited {
+		return nil, httpx.ErrForbidden
+	}
+	ok, err := s.repo.ExistsScoped(ctx, scope, id)
+	if err != nil {
 		return nil, translate(err)
+	}
+	if !ok {
+		return nil, httpx.ErrNotFound
 	}
 	out, err := s.readBankTax(ctx, id)
 	if err != nil {
 		return nil, err
 	}
-	_ = s.record(ctx, s.repo, actor, "EMPLOYEE_PAYROLL_INFO_READ", id, audit.SeverityInfo, nil, map[string]any{"fields": "bank,tax"})
+	if err := s.record(ctx, s.repo, actor, "EMPLOYEE_PAYROLL_INFO_READ", id, audit.SeverityInfo, nil, map[string]any{"fields": "bank,tax"}); err != nil {
+		slog.Error("gagal mencatat audit EMPLOYEE_PAYROLL_INFO_READ", "err", err, "employee_id", id)
+	}
 	return out, nil
 }
 
@@ -85,8 +95,21 @@ func (s *Service) PutBankTax(ctx context.Context, actor uuid.UUID, scope rbac.Re
 	}
 	last4 := in.AccountNumber[len(in.AccountNumber)-4:]
 	err = s.repo.WithTx(ctx, func(tx domain.Repository) error {
-		if _, err := tx.Get(ctx, allScope, id); err != nil {
+		ok, err := tx.ExistsScoped(ctx, allScope, id)
+		if err != nil {
 			return err
+		}
+		if !ok {
+			return domain.ErrNotFound
+		}
+		var oldV any
+		if prev, perr := tx.GetBankTax(ctx, id); perr == nil && prev != nil && prev.HasBank {
+			oldV = map[string]any{
+				"bank_name":            prev.BankName,
+				"account_number_last4": prev.Last4,
+				"ptkp_status":          prev.PTKPStatus,
+				"tax_method":           prev.TaxMethod,
+			}
 		}
 		if err := tx.UpsertBank(ctx, id, in.BankName, in.BankCode, in.AccountHolderName, acc, last4); err != nil {
 			return err
@@ -94,7 +117,7 @@ func (s *Service) PutBankTax(ctx context.Context, actor uuid.UUID, scope rbac.Re
 		if err := tx.UpsertTax(ctx, id, npwp, in.PTKPStatus, in.TaxMethod, kes, ket); err != nil {
 			return err
 		}
-		return s.record(ctx, tx, actor, "EMPLOYEE_PAYROLL_INFO_UPDATED", id, audit.SeverityHigh, nil, map[string]any{
+		return s.record(ctx, tx, actor, "EMPLOYEE_PAYROLL_INFO_UPDATED", id, audit.SeverityHigh, oldV, map[string]any{
 			"bank_name": in.BankName, "account_number_last4": last4, "ptkp_status": in.PTKPStatus,
 			"tax_method": in.TaxMethod, "npwp_set": in.NPWP != "", "bpjs_set": in.BPJSKesehatanNo != "" || in.BPJSKetenagakerjaanNo != ""})
 	})
@@ -107,8 +130,15 @@ func (s *Service) PutBankTax(ctx context.Context, actor uuid.UUID, scope rbac.Re
 // ---------- Dokumen privat ----------
 
 func (s *Service) ListDocuments(ctx context.Context, scope rbac.ResolvedScope, id uuid.UUID) ([]domain.Document, error) {
-	if _, err := s.repo.Get(ctx, scope, id); err != nil {
+	if scope.Type == rbac.ScopeLimited {
+		return nil, httpx.ErrForbidden
+	}
+	ok, err := s.repo.ExistsScoped(ctx, scope, id)
+	if err != nil {
 		return nil, translate(err)
+	}
+	if !ok {
+		return nil, httpx.ErrNotFound
 	}
 	return s.repo.ListDocuments(ctx, id)
 }
@@ -151,20 +181,28 @@ func (s *Service) UploadDocument(ctx context.Context, actor uuid.UUID, scope rba
 	if len(d) > 0 {
 		return nil, httpx.Validation(d...)
 	}
-	if _, err := s.repo.Get(ctx, allScope, id); err != nil {
+	ok, err := s.repo.ExistsScoped(ctx, allScope, id)
+	if err != nil {
 		return nil, translate(err)
 	}
+	if !ok {
+		return nil, httpx.ErrNotFound
+	}
 	name := sanitizeName(in.FileName)
-	docID, _ := uuid.NewV7()
+	docID, err := uuid.NewV7()
+	if err != nil {
+		return nil, err
+	}
 	// Nama object diganti UUID acak; nama asli hanya metadata tampilan.
 	key := fmt.Sprintf("employees/%s/%s.%s", id, uuid.NewString(), ext)
 	if err := s.store.Put(ctx, key, in.Data, mime); err != nil {
+		slog.Error("gagal mengunggah dokumen ke object storage", "employee_id", id, "err", err)
 		if errors.Is(err, storage.ErrNotConfigured) {
 			return nil, httpx.NewError(http.StatusServiceUnavailable, "STORAGE_UNAVAILABLE", "Penyimpanan dokumen belum tersedia.")
 		}
 		return nil, httpx.NewError(http.StatusServiceUnavailable, "STORAGE_UNAVAILABLE", "Gagal menyimpan dokumen. Coba lagi.")
 	}
-	err := s.repo.WithTx(ctx, func(tx domain.Repository) error {
+	err = s.repo.WithTx(ctx, func(tx domain.Repository) error {
 		if err := tx.InsertDocument(ctx, domain.NewDocument{ID: docID, EmployeeID: id, Type: docType, FileName: name,
 			Key: key, Mime: mime, Size: int64(len(in.Data)), ExpiresAt: expires, UploadedBy: actor}); err != nil {
 			return err
@@ -173,8 +211,12 @@ func (s *Service) UploadDocument(ctx context.Context, actor uuid.UUID, scope rba
 			map[string]any{"document_id": docID, "document_type": docType, "size_bytes": len(in.Data)})
 	})
 	if err != nil {
-		// Bersihkan object yang terlanjur diunggah agar tidak menjadi orphan di S3/MinIO.
-		_ = s.store.Delete(ctx, key)
+		// Gunakan context baru agar cleanup object tetap jalan meskipun context request terlanjur batal.
+		delCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		defer cancel()
+		if derr := s.store.Delete(delCtx, key); derr != nil {
+			slog.Warn("gagal menghapus object orphan pasca rollback DB", "key", key, "err", derr)
+		}
 		return nil, translate(err)
 	}
 	return s.repo.GetDocument(ctx, id, docID)
@@ -194,15 +236,22 @@ func (s *Service) DeleteDocument(ctx context.Context, actor uuid.UUID, scope rba
 			return err
 		}
 		return s.record(ctx, tx, actor, "EMPLOYEE_DOCUMENT_DELETED", id, audit.SeverityHigh,
-			map[string]any{"document_id": docID, "document_type": doc.DocumentType, "file_name": doc.FileName}, nil)
+			map[string]any{"document_id": docID, "document_type": doc.DocumentType}, nil)
 	})
 	return translate(err)
 }
 
 // DownloadURL menerbitkan pre-signed URL 3 menit dan mencatat akses ke audit log.
 func (s *Service) DownloadURL(ctx context.Context, actor uuid.UUID, scope rbac.ResolvedScope, id, docID uuid.UUID) (string, error) {
-	if _, err := s.repo.Get(ctx, scope, id); err != nil {
+	if scope.Type == rbac.ScopeLimited {
+		return "", httpx.ErrForbidden
+	}
+	ok, err := s.repo.ExistsScoped(ctx, scope, id)
+	if err != nil {
 		return "", translate(err)
+	}
+	if !ok {
+		return "", httpx.ErrNotFound
 	}
 	doc, err := s.repo.GetDocument(ctx, id, docID)
 	if err != nil {
@@ -210,10 +259,13 @@ func (s *Service) DownloadURL(ctx context.Context, actor uuid.UUID, scope rbac.R
 	}
 	url, err := s.store.PresignGet(ctx, doc.StorageKey, doc.FileName, downloadTTL)
 	if err != nil {
+		slog.Error("gagal membuat pre-signed URL dokumen", "employee_id", id, "document_id", docID, "err", err)
 		return "", httpx.NewError(http.StatusServiceUnavailable, "STORAGE_UNAVAILABLE", "Penyimpanan dokumen belum tersedia.")
 	}
-	_ = s.record(ctx, s.repo, actor, "EMPLOYEE_DOCUMENT_DOWNLOADED", id, audit.SeverityInfo, nil,
-		map[string]any{"document_id": docID, "document_type": doc.DocumentType})
+	if err := s.record(ctx, s.repo, actor, "EMPLOYEE_DOCUMENT_DOWNLOADED", id, audit.SeverityInfo, nil,
+		map[string]any{"document_id": docID, "document_type": doc.DocumentType}); err != nil {
+		slog.Error("gagal mencatat audit EMPLOYEE_DOCUMENT_DOWNLOADED", "err", err, "employee_id", id)
+	}
 	return url, nil
 }
 
@@ -223,7 +275,7 @@ func sanitizeName(n string) string {
 		n = n[i+1:]
 	}
 	n = strings.Map(func(r rune) rune {
-		if r < 32 || r == '"' {
+		if r < 32 || r == 127 || r == '"' || r == ';' {
 			return -1
 		}
 		return r
@@ -231,8 +283,8 @@ func sanitizeName(n string) string {
 	if n == "" {
 		n = "dokumen"
 	}
-	if len(n) > 200 {
-		n = n[:200]
+	if runes := []rune(n); len(runes) > 200 {
+		n = string(runes[:200])
 	}
 	return n
 }

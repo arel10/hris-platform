@@ -35,6 +35,7 @@ export function DocumentsTab({ employeeId, canManage }: Props) {
   const [docs, setDocs] = useState<EmployeeDocument[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [downloadFallback, setDownloadFallback] = useState<string | null>(null);
   const [downloadingId, setDownloadingId] = useState<string | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<EmployeeDocument | null>(null);
   const [deleting, setDeleting] = useState(false);
@@ -46,33 +47,57 @@ export function DocumentsTab({ employeeId, canManage }: Props) {
   const [busy, setBusy] = useState(false);
   const [modalErr, setModalErr] = useState<string | null>(null);
 
-  const load = useCallback(async () => {
+  const load = useCallback(async (signal?: AbortSignal) => {
     setLoading(true);
     try {
-      const { data } = await api<EmployeeDocument[]>(`/employees/${employeeId}/documents`);
+      const { data } = await api<EmployeeDocument[]>(`/employees/${employeeId}/documents`, { signal });
       setDocs(data);
       setError(null);
     } catch (e) {
+      if (e instanceof DOMException && e.name === "AbortError") return;
       setError(e instanceof ApiError ? e.message : "Gagal memuat daftar dokumen.");
     } finally {
-      setLoading(false);
+      if (!signal?.aborted) setLoading(false);
     }
   }, [employeeId]);
 
   useEffect(() => {
-    load();
+    const ctrl = new AbortController();
+    load(ctrl.signal);
+    return () => ctrl.abort();
   }, [load]);
+
+  function closeUploadModal() {
+    if (busy) return;
+    setOpen(false);
+    setFile(null);
+    setExpiresAt("");
+    setModalErr(null);
+  }
 
   async function download(docId: string) {
     setDownloadingId(docId);
     setError(null);
+    setDownloadFallback(null);
     try {
       const { data } = await api<{ url: string; expires_in_seconds: number }>(
         `/employees/${employeeId}/documents/${docId}/download`,
       );
-      window.open(data.url, "_blank", "noopener,noreferrer");
+      let safeUrl: URL;
+      try {
+        safeUrl = new URL(data.url);
+      } catch {
+        throw new Error("Tautan unduh tidak valid.");
+      }
+      if (safeUrl.protocol !== "https:" && safeUrl.protocol !== "http:") {
+        throw new Error("Protokol tautan unduh tidak diizinkan.");
+      }
+      const win = window.open(safeUrl.toString(), "_blank", "noopener,noreferrer");
+      if (!win) {
+        setDownloadFallback(safeUrl.toString());
+      }
     } catch (e) {
-      setError(e instanceof ApiError ? e.message : "Gagal membuat tautan unduh dokumen.");
+      setError(e instanceof ApiError ? e.message : e instanceof Error ? e.message : "Gagal membuat tautan unduh dokumen.");
     } finally {
       setDownloadingId(null);
     }
@@ -151,6 +176,21 @@ export function DocumentsTab({ employeeId, canManage }: Props) {
       {error && (
         <Alert tone="danger" title="Terjadi kesalahan" onClose={() => setError(null)}>
           {error}
+        </Alert>
+      )}
+      {downloadFallback && (
+        <Alert tone="warning" title="Pop-up diblokir browser" onClose={() => setDownloadFallback(null)}>
+          Browser memblokir jendela baru.{" "}
+          <a
+            href={downloadFallback}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="font-medium underline underline-offset-4"
+            onClick={() => setDownloadFallback(null)}
+          >
+            Klik di sini untuk mengunduh dokumen
+          </a>{" "}
+          (tautan berlaku 3 menit).
         </Alert>
       )}
 
@@ -254,10 +294,10 @@ export function DocumentsTab({ employeeId, canManage }: Props) {
         title="Unggah dokumen privat"
         description="Format didukung: PDF, JPG, atau PNG (maksimal 5 MB, diverifikasi melalui magic bytes)."
         icon={<IconUpload size={17} />}
-        onClose={() => setOpen(false)}
+        onClose={closeUploadModal}
         footer={
           <>
-            <button type="button" className="btn-secondary" onClick={() => setOpen(false)}>
+            <button type="button" className="btn-secondary" disabled={busy} onClick={closeUploadModal}>
               Batal
             </button>
             <button type="submit" form="document-upload-form" className="btn-primary" disabled={busy}>
@@ -300,10 +340,10 @@ export function DocumentsTab({ employeeId, canManage }: Props) {
         title="Hapus dokumen?"
         description="Dokumen akan diarsipkan (soft-delete) dan tidak lagi muncul di daftar maupun dapat diunduh. Aksi ini tercatat di Audit Log."
         icon={<IconTrash size={17} />}
-        onClose={() => setDeleteTarget(null)}
+        onClose={() => !deleting && setDeleteTarget(null)}
         footer={
           <>
-            <button type="button" className="btn-secondary" onClick={() => setDeleteTarget(null)}>
+            <button type="button" className="btn-secondary" disabled={deleting} onClick={() => setDeleteTarget(null)}>
               Batal
             </button>
             <button type="button" className="btn-danger" disabled={deleting} onClick={confirmDelete}>

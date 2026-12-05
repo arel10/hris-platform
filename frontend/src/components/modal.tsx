@@ -10,7 +10,6 @@ interface ModalProps {
   open: boolean;
   title: string;
   description?: string;
-  wide?: boolean;
   size?: ModalSize;
   eyebrow?: string;
   icon?: React.ReactNode;
@@ -31,8 +30,7 @@ export function Modal({
   open,
   title,
   description,
-  wide,
-  size,
+  size = "md",
   eyebrow,
   icon,
   footer,
@@ -57,15 +55,18 @@ export function Modal({
   useEffect(() => {
     if (!open || !mounted) return;
 
-    const previous = document.body.style.overflow;
+    const previousOverflow = document.body.style.overflow;
+    const previousActive = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     document.body.style.overflow = "hidden";
-    closeRef.current?.focus();
+    if (!panelRef.current?.contains(document.activeElement)) {
+      closeRef.current?.focus();
+    }
 
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Escape") onCloseRef.current();
       if (e.key !== "Tab" || !panelRef.current) return;
       const nodes = panelRef.current.querySelectorAll<HTMLElement>(
-        'a[href], button:not([disabled]), textarea, input, select, [tabindex]:not([tabindex="-1"])',
+        'a[href], button:not([disabled]), textarea:not([disabled]), input:not([disabled]), select:not([disabled]), [tabindex]:not([tabindex="-1"])',
       );
       if (nodes.length === 0) return;
       const first = nodes[0];
@@ -82,13 +83,16 @@ export function Modal({
     window.addEventListener("keydown", onKey);
     return () => {
       window.removeEventListener("keydown", onKey);
-      document.body.style.overflow = previous;
+      document.body.style.overflow = previousOverflow;
+      if (previousActive && document.contains(previousActive)) {
+        previousActive.focus();
+      }
     };
   }, [open, mounted]);
 
   if (!open || !mounted) return null;
 
-  const width = size ? SIZE_CLASS[size] : wide ? SIZE_CLASS.lg : SIZE_CLASS.md;
+  const width = SIZE_CLASS[size];
 
   return createPortal(
     <div className="fixed inset-0 z-[70] flex items-end justify-center p-0 sm:items-center sm:p-5">

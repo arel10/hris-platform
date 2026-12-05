@@ -26,7 +26,8 @@ const (
 )
 
 type Claims struct {
-	Stage Stage `json:"stg"`
+	Stage        Stage `json:"stg"`
+	TokenVersion int   `json:"tv,omitempty"`
 	jwt.RegisteredClaims
 }
 
@@ -37,16 +38,25 @@ type JWTManager struct{ secret []byte }
 func NewJWTManager(secret []byte) *JWTManager { return &JWTManager{secret: secret} }
 
 func (m *JWTManager) Issue(userID uuid.UUID, stage Stage, ttl time.Duration) (string, error) {
+	return m.IssueVersioned(userID, stage, ttl, 0)
+}
+
+// IssueVersioned menyematkan token_version user agar logout/ganti password/ubah role dapat membatalkan JWT seketika.
+func (m *JWTManager) IssueVersioned(userID uuid.UUID, stage Stage, ttl time.Duration, tokenVersion int) (string, error) {
 	now := time.Now()
 	exp := now.Add(ttl)
-	claims := Claims{Stage: stage, RegisteredClaims: jwt.RegisteredClaims{
-		Subject:   userID.String(),
-		ID:        uuid.NewString(),
-		IssuedAt:  jwt.NewNumericDate(now),
-		NotBefore: jwt.NewNumericDate(now),
-		ExpiresAt: jwt.NewNumericDate(exp),
-		Issuer:    "hris-api",
-	}}
+	claims := Claims{
+		Stage:        stage,
+		TokenVersion: tokenVersion,
+		RegisteredClaims: jwt.RegisteredClaims{
+			Subject:   userID.String(),
+			ID:        uuid.NewString(),
+			IssuedAt:  jwt.NewNumericDate(now),
+			NotBefore: jwt.NewNumericDate(now),
+			ExpiresAt: jwt.NewNumericDate(exp),
+			Issuer:    "hris-api",
+		},
+	}
 	return jwt.NewWithClaims(jwt.SigningMethodHS256, claims).SignedString(m.secret)
 }
 

@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useState } from "react";
 import { api, ApiError } from "@/lib/api";
+import { localDateISO } from "@/lib/date";
 import { FormError } from "@/components/auth-shell";
 import { Modal } from "@/components/modal";
 import { ManagerSelect } from "@/components/manager-select";
@@ -40,26 +41,29 @@ export function EmploymentsTab({ employeeId, canManage, onChanged }: Props) {
     office_location_id: "",
     manager_id: "",
     employment_type: "PERMANENT",
-    effective_start_date: new Date().toISOString().slice(0, 10),
+    effective_start_date: "",
     effective_end_date: "",
     change_reason: "PROMOTION",
   });
 
-  const load = useCallback(async () => {
+  const load = useCallback(async (signal?: AbortSignal) => {
     setLoading(true);
     try {
-      const { data } = await api<Employment[]>(`/employees/${employeeId}/employments`);
+      const { data } = await api<Employment[]>(`/employees/${employeeId}/employments`, { signal });
       setItems(data);
       setError(null);
     } catch (e) {
+      if (e instanceof DOMException && e.name === "AbortError") return;
       setError(e instanceof ApiError ? e.message : "Gagal memuat riwayat pekerjaan.");
     } finally {
-      setLoading(false);
+      if (!signal?.aborted) setLoading(false);
     }
   }, [employeeId]);
 
   useEffect(() => {
-    load();
+    const ctrl = new AbortController();
+    load(ctrl.signal);
+    return () => ctrl.abort();
   }, [load]);
 
   function openModal() {
@@ -70,7 +74,7 @@ export function EmploymentsTab({ employeeId, canManage, onChanged }: Props) {
       office_location_id: cur?.office_location_id ?? "",
       manager_id: cur?.manager_id ?? "",
       employment_type: cur?.employment_type ?? "PERMANENT",
-      effective_start_date: new Date().toISOString().slice(0, 10),
+      effective_start_date: localDateISO(),
       effective_end_date: "",
       change_reason: "PROMOTION",
     });
@@ -213,10 +217,10 @@ export function EmploymentsTab({ employeeId, canManage, onChanged }: Props) {
         title="Catat perubahan pekerjaan"
         description="Baris pekerjaan aktif saat ini akan ditutup otomatis sehari sebelum tanggal efektif baru."
         icon={<IconBriefcase size={17} />}
-        onClose={() => setOpen(false)}
+        onClose={() => !busy && setOpen(false)}
         footer={
           <>
-            <button type="button" className="btn-secondary" onClick={() => setOpen(false)}>
+            <button type="button" className="btn-secondary" disabled={busy} onClick={() => setOpen(false)}>
               Batal
             </button>
             <button type="submit" form="employment-form" className="btn-primary" disabled={busy}>

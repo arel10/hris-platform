@@ -21,16 +21,15 @@ const (
 type User struct {
 	ID           uuid.UUID
 	Email        string
-	FullName     string
 	PasswordHash *string
 	Status       string
-	Attempts     int
 	LockedUntil  *time.Time
 	TOTPEnabled  bool
 	TOTPSecret   []byte
 	TOTPLastStep int64
 	Recovery     []byte
 	Requires2FA  bool
+	TokenVersion int
 }
 
 // Stage menentukan level sesi yang berhak diperoleh user pasca verifikasi kredensial.

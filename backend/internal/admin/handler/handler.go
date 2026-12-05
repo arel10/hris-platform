@@ -31,7 +31,9 @@ func (h *Handler) Register(mux *http.ServeMux) {
 	withPerm := func(perm string, fn http.HandlerFunc) http.Handler {
 		return authn(h.mw.Require(perm)(fn))
 	}
-	manage := func(fn http.HandlerFunc) http.Handler { return withPerm("system.manage", fn) }
+	manage := func(fn http.HandlerFunc) http.Handler {
+		return authn(h.mw.RequireAll("system.manage")(fn))
+	}
 
 	mux.Handle("GET /system/permissions", manage(h.listPermissions))
 
@@ -67,7 +69,7 @@ func (h *Handler) listAuditLogs(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	page := httpx.ParsePaging(r)
-	res, err := h.svc.ListAuditLogs(r.Context(), rbac.ScopeFrom(r.Context()), filter, page)
+	res, err := h.svc.ListAuditLogs(r.Context(), rbac.PrincipalFrom(r.Context()), rbac.ScopeFrom(r.Context()), filter, page)
 	if err != nil {
 		httpx.Fail(w, r, err)
 		return
@@ -91,9 +93,12 @@ func parseAuditFilter(q url.Values) (domain.AuditFilter, error) {
 		}
 		f.EntityID = &id
 	}
-	f.Action = strings.ToUpper(q.Get("action"))
-	f.EntityType = strings.ToUpper(q.Get("entity_type"))
-	f.Severity = strings.ToUpper(q.Get("severity"))
+	f.Action = strings.ToUpper(strings.TrimSpace(q.Get("action")))
+	if len(f.Action) > 100 {
+		f.Action = f.Action[:100]
+	}
+	f.EntityType = strings.ToUpper(strings.TrimSpace(q.Get("entity_type")))
+	f.Severity = strings.ToUpper(strings.TrimSpace(q.Get("severity")))
 
 	if v := q.Get("from"); v != "" {
 		t, err := parseFlexibleTime(v, false)

@@ -23,7 +23,7 @@ func New(svc *service.Service, mw *rbac.Middleware) *Handler { return &Handler{s
 func (h *Handler) Register(mux *http.ServeMux) {
 	authn := h.mw.Authenticate(security.StageFull)
 	read := func(f http.HandlerFunc) http.Handler { return authn(h.mw.Require("org.read")(f)) }
-	manage := func(f http.HandlerFunc) http.Handler { return authn(h.mw.Require("org.manage")(f)) }
+	manage := func(f http.HandlerFunc) http.Handler { return authn(h.mw.RequireAll("org.manage")(f)) }
 
 	mux.Handle("GET /org/departments", read(h.listDepartments))
 	mux.Handle("POST /org/departments", manage(h.createDepartment))
@@ -39,7 +39,11 @@ func (h *Handler) Register(mux *http.ServeMux) {
 }
 
 func listFilter(r *http.Request) domain.ListFilter {
-	f := domain.ListFilter{Search: strings.TrimSpace(r.URL.Query().Get("q"))}
+	q := strings.TrimSpace(r.URL.Query().Get("q"))
+	if len(q) > 100 {
+		q = q[:100]
+	}
+	f := domain.ListFilter{Search: q}
 	switch r.URL.Query().Get("active") {
 	case "true":
 		t := true
