@@ -1,0 +1,585 @@
+package main
+
+import (
+	"context"
+	"fmt"
+	"log/slog"
+	"os"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"hris/internal/config"
+	"hris/internal/rbac"
+	"hris/internal/security"
+	"hris/internal/store"
+	"hris/migrations"
+)
+
+const defaultPassword = "Password_123"
+
+func main() {
+	slog.SetDefault(slog.New(slog.NewTextHandler(os.Stdout, nil)))
+	if err := run(); err != nil {
+		slog.Error("seeder gagal", "err", err)
+		os.Exit(1)
+	}
+}
+
+func run() error {
+	cfg, err := config.Load()
+	if err != nil {
+		return err
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+
+	pool, err := store.Connect(ctx, cfg.DatabaseURL)
+	if err != nil {
+		return err
+	}
+	defer pool.Close()
+
+	if err := store.Migrate(ctx, pool, migrations.FS); err != nil {
+		return fmt.Errorf("migrate: %w", err)
+	}
+	if err := rbac.Seed(ctx, pool); err != nil {
+		return fmt.Errorf("rbac seed: %w", err)
+	}
+
+	cipher, err := security.NewCipher(cfg.EncryptionKeys, cfg.EncryptionCurrent)
+	if err != nil {
+		return fmt.Errorf("init cipher: %w", err)
+	}
+	passwordHash, err := security.HashPassword(defaultPassword)
+	if err != nil {
+		return fmt.Errorf("hash password: %w", err)
+	}
+
+	// 1. Ambil map role_code -> role_id
+	roles, err := loadRoles(ctx, pool)
+	if err != nil {
+		return err
+	}
+
+	// 2. Seed Departemen
+	deptIDs, err := seedDepartments(ctx, pool)
+	if err != nil {
+		return err
+	}
+
+	// 3. Seed Jabatan
+	posIDs, err := seedPositions(ctx, pool)
+	if err != nil {
+		return err
+	}
+
+	// 4. Seed Lokasi Kantor
+	officeIDs, err := seedOffices(ctx, pool)
+	if err != nil {
+		return err
+	}
+
+	// 5. Seed Pengguna & Karyawan
+	type userEmpSeed struct {
+		Email          string
+		FullName       string
+		RoleCode       string
+		EmpCode        string // kosong = akun sistem saja (tanpa profil karyawan)
+		NIK            string
+		Phone          string
+		Gender         string
+		Marital        string
+		BirthDate      string
+		JoinDate       string
+		DeptCode       string
+		PosCode        string
+		OfficeCode     string
+		ManagerEmpCode string
+		EmpType        string
+		EndDate        string
+		Address        string
+		EmergencyName  string
+		EmergencyPhone string
+		BankName       string
+		BankCode       string
+		AccountNo      string
+		NPWP           string
+		PTKP           string
+		TaxMethod      string
+		BPJSKes        string
+		BPJSKet        string
+	}
+
+	seeds := []userEmpSeed{
+		{
+			Email:    "admin@ranah.id",
+			FullName: "Administrator Ranah",
+			RoleCode: "SUPER_ADMIN",
+		},
+		{
+			Email:          "direktur@ranah.id",
+			FullName:       "Hendra Wijaya",
+			RoleCode:       "DIRECTOR",
+			EmpCode:        "EMP00001",
+			NIK:            "3174011508800001",
+			Phone:          "08111000001",
+			Gender:         "MALE",
+			Marital:        "MARRIED",
+			BirthDate:      "1980-08-15",
+			JoinDate:       "2021-01-04",
+			DeptCode:       "EXEC",
+			PosCode:        "DIR",
+			OfficeCode:     "HQ-JKT",
+			EmpType:        "PERMANENT",
+			Address:        "Jl. Kemang Raya No. 12, Jakarta Selatan",
+			EmergencyName:  "Ratna Wijaya",
+			EmergencyPhone: "08111000099",
+		},
+		{
+			Email:          "hr@ranah.id",
+			FullName:       "Nadia Kusuma",
+			RoleCode:       "HR",
+			EmpCode:        "EMP00002",
+			NIK:            "3174022005880002",
+			Phone:          "08121000002",
+			Gender:         "FEMALE",
+			Marital:        "MARRIED",
+			BirthDate:      "1988-05-20",
+			JoinDate:       "2021-03-01",
+			DeptCode:       "HRD",
+			PosCode:        "HRM",
+			OfficeCode:     "HQ-JKT",
+			ManagerEmpCode: "EMP00001",
+			EmpType:        "PERMANENT",
+			Address:        "Jl. Tebet Barat Dalam No. 28, Jakarta Selatan",
+			EmergencyName:  "Bima Kusuma",
+			EmergencyPhone: "08121000098",
+		},
+		{
+			Email:          "finance@ranah.id",
+			FullName:       "Dimas Pratama",
+			RoleCode:       "FINANCE",
+			EmpCode:        "EMP00003",
+			NIK:            "3174031109890003",
+			Phone:          "08121000003",
+			Gender:         "MALE",
+			Marital:        "MARRIED",
+			BirthDate:      "1989-09-11",
+			JoinDate:       "2021-06-15",
+			DeptCode:       "FIN",
+			PosCode:        "FINM",
+			OfficeCode:     "HQ-JKT",
+			ManagerEmpCode: "EMP00001",
+			EmpType:        "PERMANENT",
+			Address:        "Jl. Bintaro Utama Sektor 5, Tangerang Selatan",
+			EmergencyName:  "Sari Pratama",
+			EmergencyPhone: "08121000097",
+		},
+		{
+			Email:          "manager@ranah.id",
+			FullName:       "Raka Mahendra",
+			RoleCode:       "MANAGER",
+			EmpCode:        "EMP00004",
+			NIK:            "3174040504900004",
+			Phone:          "08121000004",
+			Gender:         "MALE",
+			Marital:        "SINGLE",
+			BirthDate:      "1990-04-05",
+			JoinDate:       "2022-02-01",
+			DeptCode:       "ENG",
+			PosCode:        "EM",
+			OfficeCode:     "HQ-JKT",
+			ManagerEmpCode: "EMP00001",
+			EmpType:        "PERMANENT",
+			Address:        "Jl. Pejaten Barat No. 19, Jakarta Selatan",
+			EmergencyName:  "Darto Mahendra",
+			EmergencyPhone: "08121000096",
+		},
+		{
+			Email:          "budi@ranah.id",
+			FullName:       "Budi Santoso",
+			RoleCode:       "EMPLOYEE",
+			EmpCode:        "EMP00005",
+			NIK:            "3174051811950005",
+			Phone:          "08131000005",
+			Gender:         "MALE",
+			Marital:        "SINGLE",
+			BirthDate:      "1995-11-18",
+			JoinDate:       "2023-07-03",
+			DeptCode:       "ENG",
+			PosCode:        "SWE",
+			OfficeCode:     "HQ-JKT",
+			ManagerEmpCode: "EMP00004",
+			EmpType:        "PERMANENT",
+			Address:        "Jl. Pancoran Timur No. 7, Jakarta Selatan",
+			EmergencyName:  "Sri Santoso",
+			EmergencyPhone: "08131000095",
+			BankName:       "Bank Central Asia (BCA)",
+			BankCode:       "014",
+			AccountNo:      "5410982314",
+			NPWP:           "09.254.294.3-407.000",
+			PTKP:           "TK/0",
+			TaxMethod:      "GROSS",
+			BPJSKes:        "0001827364512",
+			BPJSKet:        "19028374651",
+		},
+		{
+			Email:          "siti@ranah.id",
+			FullName:       "Siti Rahmawati",
+			RoleCode:       "EMPLOYEE",
+			EmpCode:        "EMP00006",
+			NIK:            "3273012203970006",
+			Phone:          "08131000006",
+			Gender:         "FEMALE",
+			Marital:        "MARRIED",
+			BirthDate:      "1997-03-22",
+			JoinDate:       "2024-09-02",
+			DeptCode:       "HRD",
+			PosCode:        "HRSP",
+			OfficeCode:     "BR-BDG",
+			ManagerEmpCode: "EMP00002",
+			EmpType:        "PKWT",
+			EndDate:        "2026-09-01",
+			Address:        "Jl. Dago Asri No. 14, Bandung",
+			EmergencyName:  "Arif Rahman",
+			EmergencyPhone: "08131000094",
+			BankName:       "Bank Mandiri",
+			BankCode:       "008",
+			AccountNo:      "1300019283746",
+			NPWP:           "41.882.104.9-428.000",
+			PTKP:           "K/0",
+			TaxMethod:      "GROSS_UP",
+			BPJSKes:        "0002938475610",
+			BPJSKet:        "21039485762",
+		},
+	}
+
+	empIDByCode := map[string]uuid.UUID{}
+
+	// Pass 1: Insert users & employees
+	for _, s := range seeds {
+		roleID, ok := roles[s.RoleCode]
+		if !ok {
+			return fmt.Errorf("role %s tidak ditemukan", s.RoleCode)
+		}
+		userID, err := upsertUser(ctx, pool, roleID, s.Email, s.FullName, passwordHash)
+		if err != nil {
+			return fmt.Errorf("seed user %s: %w", s.Email, err)
+		}
+		if s.EmpCode == "" {
+			continue
+		}
+		empID, err := upsertEmployee(ctx, pool, cipher, userID, s.EmpCode, s.FullName, s.NIK, s.Phone, s.Gender, s.Marital, s.BirthDate, s.JoinDate, s.Address, s.EmergencyName, s.EmergencyPhone)
+		if err != nil {
+			return fmt.Errorf("seed employee %s: %w", s.EmpCode, err)
+		}
+		empIDByCode[s.EmpCode] = empID
+	}
+
+	// Pass 2: Insert initial employment + bank/tax profiles
+	for _, s := range seeds {
+		if s.EmpCode == "" {
+			continue
+		}
+		empID := empIDByCode[s.EmpCode]
+		var mgrID *uuid.UUID
+		if s.ManagerEmpCode != "" {
+			if mid, ok := empIDByCode[s.ManagerEmpCode]; ok {
+				mgrID = &mid
+			}
+		}
+		if err := ensureEmployment(ctx, pool, empID, deptIDs[s.DeptCode], posIDs[s.PosCode], officeIDs[s.OfficeCode], mgrID, s.EmpType, s.JoinDate, s.EndDate); err != nil {
+			return fmt.Errorf("seed employment %s: %w", s.EmpCode, err)
+		}
+		if s.BankName != "" && s.AccountNo != "" {
+			if err := ensureBankTax(ctx, pool, cipher, empID, s.FullName, s.BankName, s.BankCode, s.AccountNo, s.NPWP, s.PTKP, s.TaxMethod, s.BPJSKes, s.BPJSKet); err != nil {
+				return fmt.Errorf("seed bank/tax %s: %w", s.EmpCode, err)
+			}
+		}
+	}
+
+	// 6. Sinkronkan sequence employee_code_seq agar kode karyawan baru tidak bentrok
+	if _, err := pool.Exec(ctx, `
+		SELECT setval(
+			'employee_code_seq',
+			GREATEST(
+				COALESCE((SELECT MAX(SUBSTRING(employee_code FROM '[0-9]+')::BIGINT) FROM employees), 0),
+				1
+			),
+			true
+		)`); err != nil {
+		return fmt.Errorf("sync employee_code_seq: %w", err)
+	}
+
+	fmt.Println("")
+	fmt.Println("=== Ranah Data Seeder Selesai ===")
+	fmt.Printf("Departemen : %d\n", len(deptIDs))
+	fmt.Printf("Jabatan    : %d\n", len(posIDs))
+	fmt.Printf("Kantor     : %d\n", len(officeIDs))
+	fmt.Printf("Pengguna   : %d (Karyawan: %d)\n", len(seeds), len(empIDByCode))
+	fmt.Println("Password default semua akun:", defaultPassword)
+	fmt.Println("")
+	fmt.Println("Daftar akun siap login:")
+	for _, s := range seeds {
+		fmt.Printf("  - %-22s | %-11s | %s\n", s.Email, s.RoleCode, s.FullName)
+	}
+	fmt.Println("")
+	return nil
+}
+
+func loadRoles(ctx context.Context, pool *pgxpool.Pool) (map[string]uuid.UUID, error) {
+	rows, err := pool.Query(ctx, `SELECT id, code FROM roles`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[string]uuid.UUID{}
+	for rows.Next() {
+		var id uuid.UUID
+		var code string
+		if err := rows.Scan(&id, &code); err != nil {
+			return nil, err
+		}
+		out[code] = id
+	}
+	return out, rows.Err()
+}
+
+func seedDepartments(ctx context.Context, pool *pgxpool.Pool) (map[string]uuid.UUID, error) {
+	items := []struct {
+		Code       string
+		Name       string
+		ParentCode string
+	}{
+		{"EXEC", "Direksi", ""},
+		{"HRD", "Human Resources", ""},
+		{"ENG", "Engineering", ""},
+		{"FIN", "Finance & Accounting", ""},
+		{"OPS", "Operasional", "EXEC"},
+	}
+	ids := map[string]uuid.UUID{}
+	for _, d := range items {
+		var parentID *uuid.UUID
+		if d.ParentCode != "" {
+			if pid, ok := ids[d.ParentCode]; ok {
+				parentID = &pid
+			}
+		}
+		newID, _ := uuid.NewV7()
+		_, err := pool.Exec(ctx, `
+			INSERT INTO departments (id, code, name, parent_department_id, is_active)
+			VALUES ($1, $2, $3, $4, true)
+			ON CONFLICT (code) DO NOTHING`, newID, d.Code, d.Name, parentID)
+		if err != nil {
+			return nil, err
+		}
+		var id uuid.UUID
+		if err := pool.QueryRow(ctx, `SELECT id FROM departments WHERE code = $1`, d.Code).Scan(&id); err != nil {
+			return nil, err
+		}
+		ids[d.Code] = id
+	}
+	return ids, nil
+}
+
+func seedPositions(ctx context.Context, pool *pgxpool.Pool) (map[string]uuid.UUID, error) {
+	items := []struct {
+		Code, Title, Grade string
+	}{
+		{"DIR", "Direktur Utama", "E1"},
+		{"HRM", "HR Manager", "M1"},
+		{"EM", "Engineering Manager", "M1"},
+		{"FINM", "Finance Manager", "M1"},
+		{"SWE", "Software Engineer", "IC3"},
+		{"HRSP", "HR Specialist", "IC2"},
+	}
+	ids := map[string]uuid.UUID{}
+	for _, p := range items {
+		newID, _ := uuid.NewV7()
+		_, err := pool.Exec(ctx, `
+			INSERT INTO positions (id, code, title, grade_level, is_active)
+			VALUES ($1, $2, $3, $4, true)
+			ON CONFLICT (code) DO NOTHING`, newID, p.Code, p.Title, p.Grade)
+		if err != nil {
+			return nil, err
+		}
+		var id uuid.UUID
+		if err := pool.QueryRow(ctx, `SELECT id FROM positions WHERE code = $1`, p.Code).Scan(&id); err != nil {
+			return nil, err
+		}
+		ids[p.Code] = id
+	}
+	return ids, nil
+}
+
+func seedOffices(ctx context.Context, pool *pgxpool.Pool) (map[string]uuid.UUID, error) {
+	items := []struct {
+		Code, Name, Address, Timezone string
+		Lat, Lng                      float64
+		Radius                        int
+	}{
+		{
+			Code: "HQ-JKT", Name: "Kantor Pusat Jakarta",
+			Address: "Jl. Jenderal Sudirman Kav. 52-53, SCBD, Jakarta Selatan",
+			Lat: -6.224628, Lng: 106.809641, Radius: 150, Timezone: "Asia/Jakarta",
+		},
+		{
+			Code: "BR-BDG", Name: "Kantor Cabang Bandung",
+			Address: "Jl. Asia Afrika No. 65, Braga, Bandung",
+			Lat: -6.921857, Lng: 107.609583, Radius: 120, Timezone: "Asia/Jakarta",
+		},
+	}
+	ids := map[string]uuid.UUID{}
+	for _, o := range items {
+		newID, _ := uuid.NewV7()
+		_, err := pool.Exec(ctx, `
+			INSERT INTO office_locations (id, code, name, address, latitude, longitude, geofence_radius_meters, timezone, is_active)
+			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, true)
+			ON CONFLICT (code) DO NOTHING`,
+			newID, o.Code, o.Name, o.Address, o.Lat, o.Lng, o.Radius, o.Timezone)
+		if err != nil {
+			return nil, err
+		}
+		var id uuid.UUID
+		if err := pool.QueryRow(ctx, `SELECT id FROM office_locations WHERE code = $1`, o.Code).Scan(&id); err != nil {
+			return nil, err
+		}
+		ids[o.Code] = id
+	}
+	return ids, nil
+}
+
+func upsertUser(ctx context.Context, pool *pgxpool.Pool, roleID uuid.UUID, email, fullName, passwordHash string) (uuid.UUID, error) {
+	newID, _ := uuid.NewV7()
+	_, err := pool.Exec(ctx, `
+		INSERT INTO users (id, role_id, email, full_name, password_hash, status)
+		VALUES ($1, $2, $3, $4, $5, 'ACTIVE')
+		ON CONFLICT (email) DO NOTHING`,
+		newID, roleID, email, fullName, passwordHash)
+	if err != nil {
+		return uuid.Nil, err
+	}
+	var id uuid.UUID
+	if err := pool.QueryRow(ctx, `SELECT id FROM users WHERE email = $1`, email).Scan(&id); err != nil {
+		return uuid.Nil, err
+	}
+	return id, nil
+}
+
+func aad(id uuid.UUID, field string) []byte {
+	return append(id[:len(id):len(id)], field...)
+}
+
+func upsertEmployee(
+	ctx context.Context, pool *pgxpool.Pool, cipher *security.Cipher,
+	userID uuid.UUID, empCode, fullName, nik, phone, gender, marital, birthDate, joinDate, address, emergencyName, emergencyPhone string,
+) (uuid.UUID, error) {
+	var existing uuid.UUID
+	err := pool.QueryRow(ctx, `SELECT id FROM employees WHERE user_id = $1 OR employee_code = $2 LIMIT 1`, userID, empCode).Scan(&existing)
+	if err == nil {
+		return existing, nil
+	}
+
+	empID, _ := uuid.NewV7()
+	var nikEnc []byte
+	var nikHash *string
+	if nik != "" {
+		nikEnc, err = cipher.Encrypt([]byte(nik), aad(empID, "national_id"))
+		if err != nil {
+			return uuid.Nil, err
+		}
+		h := cipher.BlindIndex(nik)
+		nikHash = &h
+	}
+	_, err = pool.Exec(ctx, `
+		INSERT INTO employees (
+			id, user_id, employee_code, full_name, national_id_enc, national_id_hash,
+			phone_number, birth_date, gender, marital_status, address,
+			emergency_contact_name, emergency_contact_phone, join_date, employment_status
+		) VALUES (
+			$1, $2, $3, $4, $5, $6,
+			$7, $8::date, $9, $10, $11,
+			$12, $13, $14::date, 'ACTIVE'
+		)
+		ON CONFLICT (employee_code) DO NOTHING`,
+		empID, userID, empCode, fullName, nikEnc, nikHash,
+		phone, birthDate, gender, marital, address,
+		emergencyName, emergencyPhone, joinDate)
+	if err != nil {
+		return uuid.Nil, err
+	}
+	var id uuid.UUID
+	if err := pool.QueryRow(ctx, `SELECT id FROM employees WHERE employee_code = $1`, empCode).Scan(&id); err != nil {
+		return uuid.Nil, err
+	}
+	return id, nil
+}
+
+func ensureEmployment(
+	ctx context.Context, pool *pgxpool.Pool,
+	empID, deptID, posID, officeID uuid.UUID, mgrID *uuid.UUID, empType, startDate, endDate string,
+) error {
+	var exists bool
+	if err := pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM employee_employments WHERE employee_id = $1 AND is_current)`, empID).Scan(&exists); err != nil {
+		return err
+	}
+	if exists {
+		return nil
+	}
+	emID, _ := uuid.NewV7()
+	var endPtr *string
+	if endDate != "" {
+		endPtr = &endDate
+	}
+	_, err := pool.Exec(ctx, `
+		INSERT INTO employee_employments (
+			id, employee_id, department_id, position_id, office_location_id, manager_id,
+			employment_type, effective_start_date, effective_end_date, is_current, change_reason
+		) VALUES ($1, $2, $3, $4, $5, $6, $7, $8::date, $9::date, true, 'ONBOARDING')`,
+		emID, empID, deptID, posID, officeID, mgrID, empType, startDate, endPtr)
+	return err
+}
+
+func ensureBankTax(
+	ctx context.Context, pool *pgxpool.Pool, cipher *security.Cipher,
+	empID uuid.UUID, holderName, bankName, bankCode, accountNo, npwp, ptkp, taxMethod, bpjsKes, bpjsKet string,
+) error {
+	accEnc, err := cipher.Encrypt([]byte(accountNo), aad(empID, "bank_account"))
+	if err != nil {
+		return err
+	}
+	last4 := accountNo
+	if len(accountNo) > 4 {
+		last4 = accountNo[len(accountNo)-4:]
+	}
+	bankID, _ := uuid.NewV7()
+	if _, err := pool.Exec(ctx, `
+		INSERT INTO employee_bank_accounts (id, employee_id, bank_name, bank_code, account_number_enc, account_number_last4, account_holder_name)
+		VALUES ($1, $2, $3, $4, $5, $6, $7)
+		ON CONFLICT (employee_id) DO NOTHING`,
+		bankID, empID, bankName, bankCode, accEnc, last4, holderName); err != nil {
+		return err
+	}
+
+	npwpEnc, err := cipher.Encrypt([]byte(npwp), aad(empID, "npwp"))
+	if err != nil {
+		return err
+	}
+	kesEnc, err := cipher.Encrypt([]byte(bpjsKes), aad(empID, "bpjs_kes"))
+	if err != nil {
+		return err
+	}
+	ketEnc, err := cipher.Encrypt([]byte(bpjsKet), aad(empID, "bpjs_ket"))
+	if err != nil {
+		return err
+	}
+	taxID, _ := uuid.NewV7()
+	_, err = pool.Exec(ctx, `
+		INSERT INTO employee_tax_profiles (id, employee_id, npwp_enc, ptkp_status, tax_method, bpjs_kesehatan_no_enc, bpjs_ketenagakerjaan_no_enc)
+		VALUES ($1, $2, $3, $4, $5, $6, $7)
+		ON CONFLICT (employee_id) DO NOTHING`,
+		taxID, empID, npwpEnc, ptkp, taxMethod, kesEnc, ketEnc)
+	return err
+}

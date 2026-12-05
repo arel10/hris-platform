@@ -1,6 +1,30 @@
 import Link from "next/link";
 import { requireMe } from "@/lib/server";
 import { can, scopeOf } from "@/lib/types";
+import { Avatar, StatCard } from "@/components/ui";
+import {
+  IconActivity,
+  IconArrowRight,
+  IconBuilding,
+  IconCheckCircle,
+  IconFileText,
+  IconKey,
+  IconShield,
+  IconUser,
+  IconUsers,
+  IconWallet,
+} from "@/components/icons";
+
+const MODULE_INFO: Record<string, { label: string; icon: typeof IconUsers }> = {
+  employee: { label: "Karyawan", icon: IconUsers },
+  attendance: { label: "Kehadiran & Lembur", icon: IconCheckCircle },
+  leave: { label: "Cuti & Izin", icon: IconFileText },
+  payroll: { label: "Penggajian", icon: IconWallet },
+  report: { label: "Laporan", icon: IconActivity },
+  org: { label: "Organisasi", icon: IconBuilding },
+  system: { label: "Sistem & Akses", icon: IconShield },
+  audit: { label: "Audit Log", icon: IconActivity },
+};
 
 export default async function DashboardPage() {
   const me = await requireMe();
@@ -10,12 +34,18 @@ export default async function DashboardPage() {
     byModule.set(mod, (byModule.get(mod) ?? 0) + 1);
   });
 
+  const empScope = scopeOf(me, "employee.read");
+  const isSelfEmp = empScope === "SELF";
+
   const quickLinks = [
     {
       href: "/employees",
-      title: "Direktori Karyawan",
-      desc: "Cari, kelola profil, riwayat jabatan, dokumen privat, dan export data.",
-      tag: "SDM",
+      title: isSelfEmp ? "Data Kepegawaian Saya" : empScope === "DIRECT_REPORTS" ? "Tim Saya" : "Direktori Karyawan",
+      desc: isSelfEmp
+        ? "Lihat profil, riwayat pekerjaan, rekening, dan dokumen pribadi Anda."
+        : "Cari, kelola profil, riwayat jabatan, dokumen privat, dan ekspor data karyawan.",
+      tag: isSelfEmp ? "Mandiri" : "SDM",
+      icon: isSelfEmp ? IconUser : IconUsers,
       show: can(me, "employee.read"),
     },
     {
@@ -23,6 +53,7 @@ export default async function DashboardPage() {
       title: "Struktur Organisasi",
       desc: "Atur departemen, jabatan, lokasi kantor, koordinat GPS, dan radius geofence.",
       tag: "SDM",
+      icon: IconBuilding,
       show: can(me, "org.manage"),
     },
     {
@@ -30,6 +61,7 @@ export default async function DashboardPage() {
       title: "Import Excel Massal",
       desc: "Validasi baris per baris (dry-run) dan aktivasi akun karyawan otomatis.",
       tag: "SDM",
+      icon: IconFileText,
       show: scopeOf(me, "employee.import") === "ALL",
     },
     {
@@ -37,13 +69,15 @@ export default async function DashboardPage() {
       title: "Manajemen Pengguna",
       desc: "Kelola akun login, kirim ulang aktivasi, status akun, dan reset 2FA.",
       tag: "Admin",
+      icon: IconKey,
       show: can(me, "system.manage"),
     },
     {
       href: "/admin/roles",
-      title: "Role & Matriks Scope",
-      desc: "Atur permission granular dan data scope (ALL, DIRECT_REPORTS, SELF, LIMITED).",
+      title: "Role & Akses",
+      desc: "Atur izin granular dan cakupan data tiap peran secara fleksibel.",
       tag: "Admin",
+      icon: IconShield,
       show: can(me, "system.manage"),
     },
     {
@@ -51,90 +85,144 @@ export default async function DashboardPage() {
       title: "Audit Log",
       desc: "Telusuri jejak aktivitas sensitif append-only sesuai kepatuhan UU PDP.",
       tag: "Keamanan",
+      icon: IconActivity,
       show: can(me, "audit.read"),
     },
   ].filter((q) => q.show);
 
   return (
-    <div className="enter-up space-y-6">
-      <div className="border-b border-zinc-200/80 pb-6">
-        <p className="font-mono text-[13px] text-muted">Ringkasan · {me.role.name}</p>
-        <h1 className="mt-1 text-[28px] font-medium leading-tight tracking-[-0.028em] text-ink">
-          Halo, {me.full_name || me.email}
-        </h1>
-        <p className="mt-1.5 text-[15px] text-muted">
-          Akses menu dan data Anda menyesuaikan matriks permission serta data scope aktif.
-        </p>
-      </div>
+    <div className="enter-up space-y-7">
+      {/* Clean Executive Welcome Header */}
+      <section className="card p-6 sm:p-7">
+        <div className="flex flex-wrap items-center justify-between gap-6">
+          <div className="flex min-w-0 items-center gap-4">
+            <Avatar name={me.full_name || me.email} size="xl" />
+            <div className="min-w-0">
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="badge-brand">{me.role.name}</span>
+                <span className={me.totp_enabled ? "badge-success" : "badge-warning"}>
+                  <span
+                    className={`h-1.5 w-1.5 rounded-full ${me.totp_enabled ? "bg-emerald-500" : "bg-amber-500"}`}
+                  />
+                  {me.totp_enabled ? "2FA aktif" : "2FA belum aktif"}
+                </span>
+              </div>
+              <h1 className="mt-2 text-2xl font-semibold leading-tight tracking-[-0.02em] text-ink sm:text-[26px]">
+                Halo, {me.full_name || me.email}
+              </h1>
+              <p className="mt-1 max-w-xl text-[13.5px] leading-relaxed text-muted">
+                Menu dan cakupan data Anda menyesuaikan izin peran aktif. Seluruh aktivitas sensitif tercatat otomatis di Audit Log.
+              </p>
+            </div>
+          </div>
 
-      {/* Security & Access summary */}
-      <section className="grid gap-4 sm:grid-cols-3">
-        <div className="card p-5">
-          <p className="font-mono text-xs text-muted">Verifikasi 2FA</p>
-          <div className="mt-2 flex items-center justify-between gap-2">
-            <span
-              className={`badge ${
-                me.totp_enabled ? "bg-emerald-100 text-emerald-800" : "bg-amber-100 text-amber-800"
-              }`}
-            >
-              {me.totp_enabled ? "Aktif (TOTP)" : "Belum aktif"}
-            </span>
+          <div className="flex flex-wrap items-center gap-2.5">
+            {can(me, "employee.read") && (
+              <Link href="/employees" className="btn-primary btn-sm">
+                {isSelfEmp ? <IconUser size={15} /> : <IconUsers size={15} />}
+                {isSelfEmp ? "Data saya" : empScope === "DIRECT_REPORTS" ? "Tim saya" : "Direktori karyawan"}
+                <IconArrowRight size={14} />
+              </Link>
+            )}
+            <Link href="/profile" className="btn-secondary btn-sm">
+              Profil &amp; keamanan
+            </Link>
             {!me.totp_enabled && (
-              <Link href="/setup-2fa" className="text-xs font-medium text-ink underline underline-offset-2">
-                Aktifkan →
+              <Link href="/setup-2fa" className="btn-accent btn-sm">
+                <IconShield size={15} />
+                Aktifkan 2FA
               </Link>
             )}
           </div>
         </div>
-        <div className="card p-5">
-          <p className="font-mono text-xs text-muted">Role Aktif</p>
-          <p className="mt-1.5 text-lg font-medium text-ink">{me.role.name}</p>
-          <p className="font-mono text-xs text-muted">{me.role.code}</p>
-        </div>
-        <div className="card p-5">
-          <p className="font-mono text-xs text-muted">Izin Granular</p>
-          <p className="mt-1.5 font-mono text-2xl font-medium text-ink">{me.permissions.length}</p>
-          <p className="text-xs text-muted">Tersebar di {byModule.size} modul</p>
-        </div>
       </section>
 
-      {/* Quick actions */}
+      {/* KPI */}
+      <section className="grid gap-4 sm:grid-cols-3">
+        <StatCard
+          label="Verifikasi dua faktor (2FA)"
+          value={me.totp_enabled ? "Aktif" : "Belum"}
+          hint={me.totp_enabled ? "Authenticator TOTP terhubung ke akun ini." : "Aktifkan untuk perlindungan sesi lebih kuat."}
+          icon={<IconShield size={17} />}
+          tone={me.totp_enabled ? "success" : "warning"}
+        />
+        <StatCard
+          label="Peran aktif"
+          value={me.role.name}
+          hint={me.role.code}
+          icon={<IconKey size={17} />}
+          tone="neutral"
+        />
+        <StatCard
+          label="Izin granular"
+          value={me.permissions.length}
+          hint={`Tersebar di ${byModule.size} modul yang diizinkan.`}
+          icon={<IconCheckCircle size={17} />}
+          tone="brand"
+        />
+      </section>
+
+      {/* Quick links */}
       {quickLinks.length > 0 && (
-        <section className="space-y-3">
-          <h2 className="font-mono text-xs uppercase tracking-wider text-muted">Akses Cepat</h2>
-          <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
-            {quickLinks.map((q) => (
-              <Link
-                key={q.href}
-                href={q.href}
-                className="card group flex flex-col justify-between p-5 transition-colors hover:border-ink/40 hover:bg-[#fafaf9]"
-              >
-                <div>
-                  <span className="inline-flex items-center gap-1.5 rounded-full bg-surface px-2.5 py-0.5 font-mono text-[11px] font-medium text-ink">
-                    <span className="h-1.5 w-1.5 rounded-full bg-mint ring-1 ring-ink/20" />
-                    {q.tag}
+        <section className="space-y-3.5">
+          <div>
+            <h2 className="text-base font-semibold tracking-tight text-ink">Akses cepat</h2>
+            <p className="text-[13px] text-muted">Modul yang tersedia sesuai peran dan hak akses Anda.</p>
+          </div>
+          <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-3">
+            {quickLinks.map((q) => {
+              const Icon = q.icon;
+              return (
+                <Link key={q.href} href={q.href} className="card-hover group flex flex-col p-5">
+                  <div className="flex items-start justify-between gap-3">
+                    <span className="grid h-10 w-10 place-items-center rounded-xl border border-line bg-subtle text-ink transition-colors group-hover:border-emerald-200 group-hover:bg-emerald-50 group-hover:text-accent">
+                      <Icon size={19} />
+                    </span>
+                    <span className="badge-neutral">{q.tag}</span>
+                  </div>
+                  <h3 className="mt-4 text-[15px] font-semibold text-ink">{q.title}</h3>
+                  <p className="mt-1 flex-1 text-[13px] leading-relaxed text-muted">{q.desc}</p>
+                  <span className="mt-4 inline-flex items-center gap-1.5 text-xs font-semibold text-accent">
+                    Buka halaman
+                    <IconArrowRight size={14} className="transition-transform duration-150 group-hover:translate-x-0.5" />
                   </span>
-                  <h3 className="mt-3 text-base font-medium text-ink group-hover:underline underline-offset-4">
-                    {q.title}
-                  </h3>
-                  <p className="mt-1 text-sm leading-relaxed text-muted">{q.desc}</p>
-                </div>
-                <span className="mt-4 font-mono text-xs font-medium text-ink">Buka modul →</span>
-              </Link>
-            ))}
+                </Link>
+              );
+            })}
           </div>
         </section>
       )}
 
-      {/* Module breakdown */}
-      <section className="card p-5">
-        <h2 className="text-sm font-medium text-ink">Cakupan modul yang diizinkan</h2>
-        <div className="mt-3 flex flex-wrap gap-2">
-          {[...byModule].map(([m, n]) => (
-            <span key={m} className="badge bg-surface font-mono text-xs text-ink">
-              {m} · {n}
-            </span>
-          ))}
+      {/* Module coverage */}
+      <section className="card p-5 sm:p-6">
+        <div className="flex flex-wrap items-end justify-between gap-3 border-b border-line pb-4">
+          <div>
+            <h2 className="text-[15px] font-semibold text-ink">Cakupan modul yang diizinkan</h2>
+            <p className="mt-0.5 text-[13px] text-muted">Ringkasan izin aktif per modul pada sesi ini.</p>
+          </div>
+          <span className="badge-info">{byModule.size} modul</span>
+        </div>
+        <div className="mt-4 grid gap-2.5 sm:grid-cols-2 lg:grid-cols-3">
+          {[...byModule].map(([mod, count]) => {
+            const info = MODULE_INFO[mod] ?? { label: mod, icon: IconActivity };
+            const Icon = info.icon;
+            return (
+              <div
+                key={mod}
+                className="flex items-center justify-between gap-3 rounded-xl border border-line bg-subtle/40 px-4 py-3"
+              >
+                <div className="flex min-w-0 items-center gap-3">
+                  <span className="grid h-8 w-8 shrink-0 place-items-center rounded-lg border border-line bg-surface text-ink">
+                    <Icon size={15} />
+                  </span>
+                  <span className="truncate text-[13px] font-medium text-ink">{info.label}</span>
+                </div>
+                <span className="shrink-0 text-xs text-muted">
+                  <span className="font-semibold text-ink tabular-nums">{count}</span> izin
+                </span>
+              </div>
+            );
+          })}
         </div>
       </section>
     </div>

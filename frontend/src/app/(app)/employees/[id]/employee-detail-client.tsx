@@ -6,6 +6,18 @@ import { useCallback, useEffect, useState } from "react";
 import { api, ApiError, type Scope } from "@/lib/api";
 import { FormError } from "@/components/auth-shell";
 import { Modal } from "@/components/modal";
+import { Alert, Avatar, InfoField } from "@/components/ui";
+import {
+  IconArrowLeft,
+  IconBriefcase,
+  IconCalendar,
+  IconFileText,
+  IconMail,
+  IconMapPin,
+  IconSliders,
+  IconUser,
+  IconWallet,
+} from "@/components/icons";
 import { EMP_STATUS_LABEL, EMP_STATUS_STYLE, type EmployeeDetail } from "@/lib/types";
 import { ProfileTab } from "./profile-tab";
 import { EmploymentsTab } from "./employments-tab";
@@ -51,7 +63,7 @@ export function EmployeeDetailClient({
   const [statusForm, setStatusForm] = useState({ status: "ACTIVE", resign_date: "", reason: "" });
   const [statusErr, setStatusErr] = useState<string | null>(null);
   const [statusBusy, setStatusBusy] = useState(false);
-  const [statusInfo, setStatusInfo] = useState<string | null>(null);
+  const [statusInfo, setStatusInfo] = useState<{ text: string; tone: "success" | "warning" } | null>(null);
   const [resending, setResending] = useState(false);
 
   async function resendActivation() {
@@ -63,11 +75,12 @@ export function EmployeeDetailClient({
         `/employees/${employeeId}/resend-activation`,
         { method: "POST" },
       );
-      setStatusInfo(
-        data.activation_email_sent
+      setStatusInfo({
+        tone: data.activation_email_sent ? "success" : "warning",
+        text: data.activation_email_sent
           ? "Tautan aktivasi baru (48 jam) berhasil dikirim ke email karyawan."
           : "Token aktivasi baru dibuat, tetapi pengiriman email gagal. Cek konfigurasi SMTP.",
-      );
+      });
     } catch (e) {
       setError(e instanceof ApiError ? e.message : "Gagal mengirim ulang aktivasi.");
     } finally {
@@ -103,11 +116,12 @@ export function EmployeeDetailClient({
       });
       setEmp(data);
       setStatusModal(false);
-      setStatusInfo(
-        TERMINAL.has(data.employment_status)
+      setStatusInfo({
+        tone: "success",
+        text: TERMINAL.has(data.employment_status)
           ? "Status diperbarui. Akun login karyawan telah dinonaktifkan dan sesi lama dicabut."
           : "Status kepegawaian berhasil diperbarui.",
-      );
+      });
     } catch (err) {
       setStatusErr(err instanceof ApiError ? (err.details[0]?.issue ?? err.message) : "Gagal mengubah status.");
     } finally {
@@ -117,9 +131,11 @@ export function EmployeeDetailClient({
 
   if (loading && !emp) {
     return (
-      <div className="space-y-4">
-        <div className="h-24 animate-pulse rounded-xl bg-surface" />
-        <div className="h-48 animate-pulse rounded-xl bg-surface" />
+      <div className="space-y-5">
+        <div className="skeleton h-4 w-40 rounded" />
+        <div className="skeleton h-28 rounded-xl" />
+        <div className="skeleton h-10 w-96 max-w-full rounded-lg" />
+        <div className="skeleton h-64 rounded-xl" />
       </div>
     );
   }
@@ -127,9 +143,12 @@ export function EmployeeDetailClient({
   if (error && !emp) {
     return (
       <div className="space-y-4">
-        <FormError message={error} />
-        <Link href="/employees" className="btn-secondary">
-          ← Kembali ke Daftar Karyawan
+        <Alert tone="danger" title="Gagal memuat karyawan">
+          {error}
+        </Alert>
+        <Link href="/employees" className="btn-secondary btn-sm">
+          <IconArrowLeft size={15} />
+          Kembali ke daftar karyawan
         </Link>
       </div>
     );
@@ -138,116 +157,153 @@ export function EmployeeDetailClient({
   if (!emp) return null;
 
   const isSelf = emp.user_id === selfUserId;
-  const tabs: { key: Tab; label: string; show: boolean }[] = [
-    { key: "profile", label: "Profil", show: true },
-    { key: "employments", label: "Pekerjaan & Kontrak", show: true },
-    { key: "bank_tax", label: "Rekening & Pajak", show: canReadBankTax },
-    { key: "documents", label: "Dokumen", show: canReadDocs },
+  const tabs: { key: Tab; label: string; show: boolean; icon: React.ReactNode }[] = [
+    { key: "profile", label: "Profil", show: true, icon: <IconUser size={15} /> },
+    { key: "employments", label: "Pekerjaan & Kontrak", show: true, icon: <IconBriefcase size={15} /> },
+    { key: "bank_tax", label: "Rekening & Pajak", show: canReadBankTax, icon: <IconWallet size={15} /> },
+    { key: "documents", label: "Dokumen", show: canReadDocs, icon: <IconFileText size={15} /> },
   ];
+  const currentEmployment = emp.employment;
 
   return (
     <div className="enter-up space-y-6">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <nav aria-label="Breadcrumb" className="flex items-center gap-1.5 text-[13px] text-muted">
+          <Link href="/employees" className="inline-flex items-center gap-1.5 hover:text-ink">
+            <IconArrowLeft size={14} />
+            Karyawan
+          </Link>
+          <span className="text-faint">/</span>
+          <span className="font-mono text-[12px] text-ink">{emp.employee_code}</span>
+        </nav>
+        <Link href="/employees" className="btn-secondary btn-sm">
+          <IconArrowLeft size={15} />
+          Daftar karyawan
+        </Link>
+      </div>
+
       {createdFlag === "sent" && (
-        <div className="rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm text-emerald-900">
-          Karyawan berhasil ditambahkan. Email aktivasi akun (berlaku 48 jam) telah dikirim ke <strong>{emp.email}</strong>.
-        </div>
+        <Alert tone="success" title="Karyawan berhasil ditambahkan">
+          Email aktivasi akun (berlaku 48 jam) telah dikirim ke <strong>{emp.email}</strong>.
+        </Alert>
       )}
       {createdFlag === "failed" && (
-        <div className="rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-900">
-          Karyawan berhasil ditambahkan, tetapi pengiriman email aktivasi gagal. Gunakan tombol <strong>Kirim Ulang Aktivasi</strong> di bawah setelah SMTP siap.
-        </div>
+        <Alert tone="warning" title="Email aktivasi gagal dikirim">
+          Karyawan berhasil ditambahkan. Gunakan tombol <strong>Kirim Ulang Aktivasi</strong> setelah konfigurasi SMTP siap.
+        </Alert>
       )}
       <FormError message={error} />
       {statusInfo && (
-        <div className="rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm text-emerald-900">
-          {statusInfo}
-        </div>
+        <Alert tone={statusInfo.tone} onClose={() => setStatusInfo(null)}>
+          {statusInfo.text}
+        </Alert>
       )}
 
-      {/* Header */}
-      <div className="flex flex-wrap items-start justify-between gap-4 border-b border-zinc-200/80 pb-6">
-        <div>
-          <p className="font-mono text-[13px] text-muted">
-            <Link href="/employees" className="hover:text-ink hover:underline">
-              Karyawan
-            </Link>{" "}
-            / {emp.employee_code}
-          </p>
-          <div className="mt-1.5 flex flex-wrap items-center gap-3">
-            <h1 className="text-[28px] font-medium leading-tight tracking-[-0.028em] text-ink">
-              {emp.full_name}
-            </h1>
-            <span className={`badge ${EMP_STATUS_STYLE[emp.employment_status] ?? "bg-zinc-100 text-zinc-700"}`}>
-              {EMP_STATUS_LABEL[emp.employment_status] ?? emp.employment_status}
-            </span>
-            {emp.user_status === "PENDING_ACTIVATION" && (
-              <span className="badge bg-amber-50 text-amber-700">Akun belum diaktifkan</span>
+      {/* Clean Identity Card */}
+      <section className="card p-5 sm:p-6">
+        <div className="flex flex-wrap items-center justify-between gap-4">
+          <div className="flex min-w-0 items-center gap-4">
+            <Avatar name={emp.full_name} size="xl" />
+            <div className="min-w-0">
+              <div className="flex flex-wrap items-center gap-2">
+                <h1 className="text-xl font-semibold leading-tight tracking-tight text-ink sm:text-[22px]">
+                  {emp.full_name}
+                </h1>
+                <span className={EMP_STATUS_STYLE[emp.employment_status] ?? "badge-neutral"}>
+                  {EMP_STATUS_LABEL[emp.employment_status] ?? emp.employment_status}
+                </span>
+                {emp.user_status === "PENDING_ACTIVATION" && (
+                  <span className="badge-warning">Akun belum diaktifkan</span>
+                )}
+                {emp.user_status === "DISABLED" && <span className="badge-neutral">Login nonaktif</span>}
+              </div>
+              <p className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[13px] text-muted">
+                <span className="font-medium text-ink tabular-nums">{emp.employee_code}</span>
+                <span className="text-faint">·</span>
+                <span className="inline-flex items-center gap-1">
+                  <IconMail size={13} />
+                  {emp.email}
+                </span>
+              </p>
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            {canResendActivation && emp.user_status === "PENDING_ACTIVATION" && (
+              <button type="button" className="btn-secondary btn-sm" disabled={resending} onClick={resendActivation}>
+                <IconMail size={15} />
+                {resending ? "Mengirim…" : "Kirim ulang aktivasi"}
+              </button>
             )}
-            {emp.user_status === "DISABLED" && (
-              <span className="badge bg-zinc-200 text-zinc-700">Login nonaktif</span>
+            {canStatus && !isSelf && (
+              <button
+                type="button"
+                className="btn-secondary btn-sm border-red-200 text-red-700 hover:border-red-300 hover:bg-red-50"
+                onClick={() => {
+                  setStatusForm({
+                    status: emp.employment_status,
+                    resign_date: emp.resign_date ?? new Date().toISOString().slice(0, 10),
+                    reason: "",
+                  });
+                  setStatusErr(null);
+                  setStatusModal(true);
+                }}
+              >
+                <IconSliders size={15} />
+                Ubah status / offboarding
+              </button>
             )}
           </div>
-          <p className="mt-1.5 text-[15px] text-muted">
-            {emp.employment
-              ? `${emp.employment.position_title} · ${emp.employment.department_name} · ${emp.employment.office_location_name}`
-              : emp.email}
-          </p>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2">
-          <Link href="/employees" className="btn-secondary">
-            ← Daftar
-          </Link>
-          {canResendActivation && emp.user_status === "PENDING_ACTIVATION" && (
-            <button
-              type="button"
-              className="btn-secondary"
-              disabled={resending}
-              onClick={resendActivation}
-            >
-              {resending ? "Mengirim…" : "Kirim Ulang Aktivasi"}
-            </button>
-          )}
-          {canStatus && !isSelf && (
-            <button
-              type="button"
-              className="btn-secondary border-red-200 text-red-700 hover:border-red-300 hover:bg-red-50"
-              onClick={() => {
-                setStatusForm({
-                  status: emp.employment_status,
-                  resign_date: emp.resign_date ?? new Date().toISOString().slice(0, 10),
-                  reason: "",
-                });
-                setStatusErr(null);
-                setStatusModal(true);
-              }}
-            >
-              Ubah Status / Offboarding
-            </button>
-          )}
-        </div>
-      </div>
+        <dl className="mt-5 grid gap-4 border-t border-line pt-5 sm:grid-cols-2 lg:grid-cols-4">
+          <InfoField
+            label="Posisi"
+            value={currentEmployment?.position_title ?? "—"}
+            icon={<IconBriefcase size={13} />}
+          />
+          <InfoField
+            label="Departemen"
+            value={currentEmployment?.department_name ?? "—"}
+            icon={<IconBriefcase size={13} />}
+          />
+          <InfoField
+            label="Lokasi kerja"
+            value={currentEmployment?.office_location_name ?? "—"}
+            icon={<IconMapPin size={13} />}
+          />
+          <InfoField
+            label="Bergabung"
+            value={emp.join_date}
+            mono
+            icon={<IconCalendar size={13} />}
+          />
+        </dl>
+      </section>
 
       {/* Tabs */}
-      <div className="flex flex-wrap gap-1 border-b border-zinc-200 pb-px" role="tablist">
-        {tabs
-          .filter((t) => t.show)
-          .map((t) => (
-            <button
-              key={t.key}
-              type="button"
-              role="tab"
-              aria-selected={tab === t.key}
-              onClick={() => setTab(t.key)}
-              className={`-mb-px border-b-2 px-4 py-2.5 text-sm font-medium transition-colors ${
-                tab === t.key
-                  ? "border-ink text-ink"
-                  : "border-transparent text-muted hover:text-ink"
-              }`}
-            >
-              {t.label}
-            </button>
-          ))}
+      <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+        <div
+          role="tablist"
+          aria-label="Bagian data karyawan"
+          className="flex w-full gap-1 overflow-x-auto rounded-lg border border-line bg-subtle p-1 sm:w-auto"
+        >
+          {tabs
+            .filter((t) => t.show)
+            .map((t) => (
+              <button
+                key={t.key}
+                type="button"
+                role="tab"
+                aria-selected={tab === t.key}
+                onClick={() => setTab(t.key)}
+                className={`tab-btn shrink-0 justify-center sm:justify-start ${tab === t.key ? "tab-btn-active" : ""}`}
+              >
+                {t.icon}
+                {t.label}
+              </button>
+            ))}
+        </div>
       </div>
 
       {tab === "profile" && (
@@ -263,14 +319,30 @@ export function EmployeeDetailClient({
         <DocumentsTab employeeId={emp.id} canManage={canManageDocs} />
       )}
 
-      {/* Offboarding / Status Modal */}
+      {/* Offboarding / status modal */}
       <Modal
         open={statusModal}
-        title="Ubah Status Kepegawaian"
+        title="Ubah status kepegawaian"
         description="Status RESIGNED, TERMINATED, atau RETIRED akan langsung menonaktifkan akun login dan mencabut seluruh sesi aktif."
+        icon={<IconSliders size={17} />}
         onClose={() => setStatusModal(false)}
+        footer={
+          <>
+            <button type="button" className="btn-secondary" onClick={() => setStatusModal(false)}>
+              Batal
+            </button>
+            <button
+              type="submit"
+              form="employee-status-form"
+              className={TERMINAL.has(statusForm.status) ? "btn-danger" : "btn-primary"}
+              disabled={statusBusy}
+            >
+              {statusBusy ? "Memproses…" : "Simpan status"}
+            </button>
+          </>
+        }
       >
-        <form onSubmit={submitStatus} className="space-y-4">
+        <form id="employee-status-form" onSubmit={submitStatus} className="space-y-4">
           <div>
             <label className="label" htmlFor="st-val">Status baru *</label>
             <select
@@ -316,15 +388,6 @@ export function EmployeeDetailClient({
           </div>
 
           <FormError message={statusErr} />
-
-          <div className="flex justify-end gap-2 pt-2">
-            <button type="button" className="btn-secondary" onClick={() => setStatusModal(false)}>
-              Batal
-            </button>
-            <button className={TERMINAL.has(statusForm.status) ? "btn-danger" : "btn-primary"} disabled={statusBusy}>
-              {statusBusy ? "Memproses…" : "Simpan Status"}
-            </button>
-          </div>
         </form>
       </Modal>
     </div>

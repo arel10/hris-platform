@@ -105,7 +105,7 @@ export function ManagerSelect({
       {open && (
         <ul
           role="listbox"
-          className="absolute z-30 mt-1 max-h-56 w-full overflow-y-auto rounded-lg border border-zinc-200 bg-white py-1 shadow-lg"
+          className="absolute z-30 mt-1 max-h-56 w-full overflow-y-auto rounded-lg border border-line bg-surface py-1 shadow-pop"
         >
           {loading ? (
             <li className="px-3.5 py-2.5 text-xs text-muted">Mencari karyawan aktif…</li>
@@ -118,8 +118,8 @@ export function ManagerSelect({
                 <li key={m.id}>
                   <button
                     type="button"
-                    className={`flex w-full items-center justify-between px-3.5 py-2 text-left text-sm transition-colors hover:bg-surface ${
-                      value === m.id ? "bg-surface font-medium text-ink" : "text-ink"
+                    className={`flex w-full items-center justify-between px-3.5 py-2 text-left text-sm transition-colors hover:bg-subtle ${
+                      value === m.id ? "bg-brand-soft font-medium text-brand" : "text-ink"
                     }`}
                     onClick={() => {
                       setQuery(label);

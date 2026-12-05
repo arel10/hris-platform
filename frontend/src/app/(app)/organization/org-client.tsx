@@ -3,7 +3,8 @@
 import { useCallback, useEffect, useState } from "react";
 import { api, ApiError } from "@/lib/api";
 import { useDebouncedValue } from "@/lib/use-debounce";
-import { FormError } from "@/components/auth-shell";
+import { Alert, EmptyState, PageHeader, Pagination, StatusBadge, TableSkeleton } from "@/components/ui";
+import { IconBuilding, IconPencil, IconPlus, IconRefresh, IconSearch } from "@/components/icons";
 import type { Department, OfficeLocation, Position } from "@/lib/types";
 import { OrgModals, type OrgModalState } from "./org-modals";
 
@@ -13,6 +14,12 @@ const TAB_LABEL: Record<Tab, string> = {
   departments: "Departemen",
   positions: "Jabatan",
   offices: "Lokasi Kantor",
+};
+
+const TAB_DESCRIPTION: Record<Tab, string> = {
+  departments: "Struktur divisi dan sub-divisi perusahaan.",
+  positions: "Daftar jabatan beserta grade dan level.",
+  offices: "Lokasi kerja beserta koordinat dan radius geofence.",
 };
 
 export function OrgClient({ canManage }: { canManage: boolean }) {
@@ -36,36 +43,39 @@ export function OrgClient({ canManage }: { canManage: boolean }) {
   const [info, setInfo] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
-  const load = useCallback(async (signal?: AbortSignal) => {
-    const q = new URLSearchParams({ page: String(page), per_page: "20" });
-    if (debouncedSearch.trim()) q.set("q", debouncedSearch.trim());
-    if (activeFilter) q.set("active", activeFilter);
-    setLoading(true);
-    try {
-      if (tab === "departments") {
-        const res = await api<Department[]>(`/org/departments?${q}`, { signal });
-        setDepts(res.data);
-        setPages(Number(res.meta.total_pages) || 1);
-        setTotal(Number(res.meta.total_items) || res.data.length);
-      } else if (tab === "positions") {
-        const res = await api<Position[]>(`/org/positions?${q}`, { signal });
-        setPositions(res.data);
-        setPages(Number(res.meta.total_pages) || 1);
-        setTotal(Number(res.meta.total_items) || res.data.length);
-      } else {
-        const res = await api<OfficeLocation[]>(`/org/office-locations?${q}`, { signal });
-        setOffices(res.data);
-        setPages(Number(res.meta.total_pages) || 1);
-        setTotal(Number(res.meta.total_items) || res.data.length);
+  const load = useCallback(
+    async (signal?: AbortSignal) => {
+      const q = new URLSearchParams({ page: String(page), per_page: "20" });
+      if (debouncedSearch.trim()) q.set("q", debouncedSearch.trim());
+      if (activeFilter) q.set("active", activeFilter);
+      setLoading(true);
+      try {
+        if (tab === "departments") {
+          const res = await api<Department[]>(`/org/departments?${q}`, { signal });
+          setDepts(res.data);
+          setPages(Number(res.meta.total_pages) || 1);
+          setTotal(Number(res.meta.total_items) || res.data.length);
+        } else if (tab === "positions") {
+          const res = await api<Position[]>(`/org/positions?${q}`, { signal });
+          setPositions(res.data);
+          setPages(Number(res.meta.total_pages) || 1);
+          setTotal(Number(res.meta.total_items) || res.data.length);
+        } else {
+          const res = await api<OfficeLocation[]>(`/org/office-locations?${q}`, { signal });
+          setOffices(res.data);
+          setPages(Number(res.meta.total_pages) || 1);
+          setTotal(Number(res.meta.total_items) || res.data.length);
+        }
+        setError(null);
+      } catch (e) {
+        if (e instanceof DOMException && e.name === "AbortError") return;
+        setError(e instanceof ApiError ? e.message : "Gagal memuat data organisasi.");
+      } finally {
+        if (!signal?.aborted) setLoading(false);
       }
-      setError(null);
-    } catch (e) {
-      if (e instanceof DOMException && e.name === "AbortError") return;
-      setError(e instanceof ApiError ? e.message : "Gagal memuat data organisasi.");
-    } finally {
-      if (!signal?.aborted) setLoading(false);
-    }
-  }, [tab, page, debouncedSearch, activeFilter]);
+    },
+    [tab, page, debouncedSearch, activeFilter],
+  );
 
   useEffect(() => {
     const ctrl = new AbortController();
@@ -106,121 +116,157 @@ export function OrgClient({ canManage }: { canManage: boolean }) {
     }
   }
 
+  const hasFilter = Boolean(search || activeFilter);
+  const currentRows = tab === "departments" ? depts : tab === "positions" ? positions : offices;
+
   return (
     <div className="enter-up space-y-6">
-      <div className="flex flex-wrap items-end justify-between gap-4 border-b border-zinc-200/80 pb-6">
-        <div>
-          <p className="font-mono text-[13px] text-muted">SDM · Master Organisasi</p>
-          <h1 className="mt-1 text-[28px] font-medium leading-tight tracking-[-0.028em] text-ink">
-            Struktur Organisasi
-          </h1>
-          <p className="mt-1.5 text-[15px] text-muted">
-            Kelola departemen, jabatan, dan lokasi kantor beserta radius geofence ({total} data).
-          </p>
-        </div>
-        {canManage && (
-          <button className="btn-primary" onClick={openAdd}>
-            + Tambah {TAB_LABEL[tab]}
-          </button>
-        )}
-      </div>
-
-      {/* Tabs */}
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className="inline-flex rounded-lg border border-zinc-200 bg-surface p-1" role="tablist">
-          {(Object.keys(TAB_LABEL) as Tab[]).map((t) => (
-            <button
-              key={t}
-              type="button"
-              role="tab"
-              aria-selected={tab === t}
-              onClick={() => {
-                setTab(t);
-                setPage(1);
-                setInfo(null);
-              }}
-              className={`min-h-9 rounded-md px-4 text-sm font-medium transition-colors ${
-                tab === t ? "bg-ink text-white" : "text-muted hover:text-ink"
-              }`}
-            >
-              {TAB_LABEL[t]}
+      <PageHeader
+        eyebrow="Manajemen SDM"
+        title="Struktur Organisasi"
+        description={
+          <>
+            Kelola departemen, jabatan, dan lokasi kantor beserta radius geofence.{" "}
+            <span className="font-medium text-ink">{total} data</span> pada tab aktif.
+          </>
+        }
+        actions={
+          canManage ? (
+            <button type="button" className="btn-primary btn-sm" onClick={openAdd}>
+              <IconPlus size={15} />
+              Tambah {TAB_LABEL[tab].toLowerCase()}
             </button>
-          ))}
+          ) : undefined
+        }
+      />
+
+      {info && <Alert tone="success" title="Berhasil disimpan" onClose={() => setInfo(null)}>{info}</Alert>}
+      {error && <Alert tone="danger" title="Gagal memuat data" onClose={() => setError(null)}>{error}</Alert>}
+
+      <section className="card p-4 sm:p-5">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="inline-flex flex-wrap rounded-lg border border-line bg-subtle p-1" role="tablist" aria-label="Kategori master organisasi">
+            {(Object.keys(TAB_LABEL) as Tab[]).map((t) => (
+              <button
+                key={t}
+                type="button"
+                role="tab"
+                aria-selected={tab === t}
+                onClick={() => {
+                  setTab(t);
+                  setPage(1);
+                  setInfo(null);
+                }}
+                className={`tab-btn ${tab === t ? "tab-btn-active" : ""}`}
+              >
+                <IconBuilding size={15} />
+                {TAB_LABEL[t]}
+              </button>
+            ))}
+          </div>
+
+          <div className="flex flex-1 flex-wrap items-center justify-end gap-2">
+            <div className="relative w-full max-w-xs">
+              <span className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-faint">
+                <IconSearch size={16} />
+              </span>
+              <input
+                className="input pl-9"
+                placeholder={`Cari kode atau nama ${TAB_LABEL[tab].toLowerCase()}…`}
+                value={search}
+                onChange={(e) => {
+                  setSearch(e.target.value);
+                  setPage(1);
+                }}
+                aria-label="Cari master organisasi"
+              />
+            </div>
+            <select
+              className="input w-36"
+              value={activeFilter}
+              onChange={(e) => {
+                setActiveFilter(e.target.value);
+                setPage(1);
+              }}
+              aria-label="Filter status aktif"
+            >
+              <option value="">Semua status</option>
+              <option value="true">Aktif</option>
+              <option value="false">Nonaktif</option>
+            </select>
+            {hasFilter && (
+              <button
+                type="button"
+                className="btn-ghost btn-sm text-brand hover:bg-brand-soft"
+                onClick={() => {
+                  setSearch("");
+                  setActiveFilter("");
+                  setPage(1);
+                }}
+              >
+                <IconRefresh size={14} />
+                Reset
+              </button>
+            )}
+          </div>
+        </div>
+        <p className="mt-3 border-t border-line pt-3 text-xs text-muted">{TAB_DESCRIPTION[tab]}</p>
+      </section>
+
+      <section className={`table-shell transition-opacity ${loading ? "opacity-70" : ""}`}>
+        <div className="flex items-center justify-between gap-3 border-b border-line px-4 py-3">
+          <div className="flex items-center gap-2">
+            <span className="text-[13px] font-medium text-ink">{TAB_LABEL[tab]}</span>
+            <span className="badge-neutral">{total} data</span>
+          </div>
+          <span className="text-[11px] text-muted">Kode bersifat permanen setelah dibuat</span>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2.5">
-          <input
-            className="input w-64"
-            placeholder={`Cari kode atau nama ${TAB_LABEL[tab].toLowerCase()}…`}
-            value={search}
-            onChange={(e) => {
-              setSearch(e.target.value);
-              setPage(1);
-            }}
-            aria-label="Cari master organisasi"
-          />
-          <select
-            className="input w-40"
-            value={activeFilter}
-            onChange={(e) => {
-              setActiveFilter(e.target.value);
-              setPage(1);
-            }}
-            aria-label="Filter status aktif"
-          >
-            <option value="">Semua status</option>
-            <option value="true">Aktif</option>
-            <option value="false">Nonaktif</option>
-          </select>
-        </div>
-      </div>
-
-      <FormError message={error} />
-      {info && (
-        <p className="rounded-lg border border-emerald-200 bg-emerald-50 px-4 py-2.5 text-sm text-emerald-800">
-          {info}
-        </p>
-      )}
-
-      <div className={`card overflow-hidden transition-opacity ${loading ? "opacity-70" : ""}`}>
         <div className="overflow-x-auto">
           {tab === "departments" && (
-            <table className="w-full text-left text-sm">
-              <thead className="border-b border-zinc-200 bg-[#fafaf9] font-mono text-[12px] text-muted">
+            <table className="table-stack w-full min-w-[760px] text-left max-md:min-w-0">
+              <thead className="border-b border-line bg-subtle">
                 <tr>
-                  <th className="px-5 py-3.5 font-medium">Kode</th>
-                  <th className="px-4 py-3.5 font-medium">Departemen</th>
-                  <th className="px-4 py-3.5 font-medium">Induk</th>
-                  <th className="px-4 py-3.5 font-medium">Karyawan</th>
-                  <th className="px-4 py-3.5 font-medium">Status</th>
-                  {canManage && <th className="px-5 py-3.5 text-right font-medium">Aksi</th>}
+                  <th className="th-cell">Kode</th>
+                  <th className="th-cell">Departemen</th>
+                  <th className="th-cell">Induk</th>
+                  <th className="th-cell">Karyawan</th>
+                  <th className="th-cell">Status</th>
+                  {canManage && <th className="th-cell text-right">Aksi</th>}
                 </tr>
               </thead>
-              <tbody className="divide-y divide-zinc-100">
+              <tbody className="divide-y divide-line/80">
                 {loading && depts.length === 0 ? (
-                  <SkeletonRows cols={canManage ? 6 : 5} />
+                  <TableSkeleton cols={canManage ? 6 : 5} rows={4} />
                 ) : depts.length === 0 ? (
-                  <EmptyRow cols={canManage ? 6 : 5} text="Belum ada data departemen." />
+                  <tr>
+                    <td colSpan={canManage ? 6 : 5} className="table-stack-plain">
+                      <EmptyState icon={<IconBuilding size={22} />} title="Belum ada data departemen" description="Tambahkan departemen pertama untuk mulai menyusun organisasi." />
+                    </td>
+                  </tr>
                 ) : (
                   depts.map((d) => (
-                    <tr key={d.id} className="transition-colors hover:bg-[#fafaf9]">
-                      <td className="px-5 py-3.5 font-mono text-[13px] font-medium text-ink">{d.code}</td>
-                      <td className="px-4 py-3.5 font-medium text-ink">{d.name}</td>
-                      <td className="px-4 py-3.5 text-muted">{d.parent_name ?? "—"}</td>
-                      <td className="px-4 py-3.5 font-mono text-[13px]">{d.employee_count}</td>
-                      <td className="px-4 py-3.5">
-                        <StatusPill active={d.is_active} />
+                    <tr key={d.id} className="transition-colors hover:bg-subtle/50">
+                      <td className="td-cell" data-label="Kode">
+                        <span className="badge-neutral font-mono text-[11px]">{d.code}</span>
                       </td>
+                      <td className="td-cell" data-label="Departemen">
+                        <p className="font-medium text-ink">{d.name}</p>
+                      </td>
+                      <td className="td-cell text-muted" data-label="Induk">{d.parent_name ?? "—"}</td>
+                      <td className="td-cell font-mono tabular-nums" data-label="Karyawan">{d.employee_count}</td>
+                      <td className="td-cell" data-label="Status"><StatusBadge tone={d.is_active ? "success" : "neutral"} dot>{d.is_active ? "Aktif" : "Nonaktif"}</StatusBadge></td>
                       {canManage && (
-                        <td className="px-5 py-3.5 text-right">
+                        <td className="td-cell text-right" data-label="Aksi">
                           <button
-                            className="text-sm font-medium text-ink underline-offset-4 hover:underline"
+                            type="button"
+                            className="inline-flex items-center gap-1 text-xs font-medium text-brand hover:underline underline-offset-4"
                             onClick={() => {
                               setModalErr(null);
                               setModal({ type: "dept", item: d });
                             }}
                           >
-                            Ubah
+                            <IconPencil size={13} /> Ubah
                           </button>
                         </td>
                       )}
@@ -232,42 +278,45 @@ export function OrgClient({ canManage }: { canManage: boolean }) {
           )}
 
           {tab === "positions" && (
-            <table className="w-full text-left text-sm">
-              <thead className="border-b border-zinc-200 bg-[#fafaf9] font-mono text-[12px] text-muted">
+            <table className="table-stack w-full min-w-[740px] text-left max-md:min-w-0">
+              <thead className="border-b border-line bg-subtle">
                 <tr>
-                  <th className="px-5 py-3.5 font-medium">Kode</th>
-                  <th className="px-4 py-3.5 font-medium">Jabatan</th>
-                  <th className="px-4 py-3.5 font-medium">Grade / Level</th>
-                  <th className="px-4 py-3.5 font-medium">Karyawan</th>
-                  <th className="px-4 py-3.5 font-medium">Status</th>
-                  {canManage && <th className="px-5 py-3.5 text-right font-medium">Aksi</th>}
+                  <th className="th-cell">Kode</th>
+                  <th className="th-cell">Jabatan</th>
+                  <th className="th-cell">Grade / level</th>
+                  <th className="th-cell">Karyawan</th>
+                  <th className="th-cell">Status</th>
+                  {canManage && <th className="th-cell text-right">Aksi</th>}
                 </tr>
               </thead>
-              <tbody className="divide-y divide-zinc-100">
+              <tbody className="divide-y divide-line/80">
                 {loading && positions.length === 0 ? (
-                  <SkeletonRows cols={canManage ? 6 : 5} />
+                  <TableSkeleton cols={canManage ? 6 : 5} rows={4} />
                 ) : positions.length === 0 ? (
-                  <EmptyRow cols={canManage ? 6 : 5} text="Belum ada data jabatan." />
+                  <tr>
+                    <td colSpan={canManage ? 6 : 5} className="table-stack-plain">
+                      <EmptyState icon={<IconBuilding size={22} />} title="Belum ada data jabatan" description="Tambahkan jabatan agar karyawan dapat ditempatkan pada struktur yang tepat." />
+                    </td>
+                  </tr>
                 ) : (
                   positions.map((p) => (
-                    <tr key={p.id} className="transition-colors hover:bg-[#fafaf9]">
-                      <td className="px-5 py-3.5 font-mono text-[13px] font-medium text-ink">{p.code}</td>
-                      <td className="px-4 py-3.5 font-medium text-ink">{p.title}</td>
-                      <td className="px-4 py-3.5 font-mono text-[13px] text-muted">{p.grade_level || "—"}</td>
-                      <td className="px-4 py-3.5 font-mono text-[13px]">{p.employee_count}</td>
-                      <td className="px-4 py-3.5">
-                        <StatusPill active={p.is_active} />
-                      </td>
+                    <tr key={p.id} className="transition-colors hover:bg-subtle/50">
+                      <td className="td-cell" data-label="Kode"><span className="badge-neutral font-mono text-[11px]">{p.code}</span></td>
+                      <td className="td-cell" data-label="Jabatan"><p className="font-medium text-ink">{p.title}</p></td>
+                      <td className="td-cell font-mono text-muted" data-label="Grade / level">{p.grade_level || "—"}</td>
+                      <td className="td-cell font-mono tabular-nums" data-label="Karyawan">{p.employee_count}</td>
+                      <td className="td-cell" data-label="Status"><StatusBadge tone={p.is_active ? "success" : "neutral"} dot>{p.is_active ? "Aktif" : "Nonaktif"}</StatusBadge></td>
                       {canManage && (
-                        <td className="px-5 py-3.5 text-right">
+                        <td className="td-cell text-right" data-label="Aksi">
                           <button
-                            className="text-sm font-medium text-ink underline-offset-4 hover:underline"
+                            type="button"
+                            className="inline-flex items-center gap-1 text-xs font-medium text-brand hover:underline underline-offset-4"
                             onClick={() => {
                               setModalErr(null);
                               setModal({ type: "pos", item: p });
                             }}
                           >
-                            Ubah
+                            <IconPencil size={13} /> Ubah
                           </button>
                         </td>
                       )}
@@ -279,50 +328,53 @@ export function OrgClient({ canManage }: { canManage: boolean }) {
           )}
 
           {tab === "offices" && (
-            <table className="w-full text-left text-sm">
-              <thead className="border-b border-zinc-200 bg-[#fafaf9] font-mono text-[12px] text-muted">
+            <table className="table-stack w-full min-w-[820px] text-left max-md:min-w-0">
+              <thead className="border-b border-line bg-subtle">
                 <tr>
-                  <th className="px-5 py-3.5 font-medium">Kode</th>
-                  <th className="px-4 py-3.5 font-medium">Lokasi</th>
-                  <th className="px-4 py-3.5 font-medium">Koordinat</th>
-                  <th className="px-4 py-3.5 font-medium">Geofence</th>
-                  <th className="px-4 py-3.5 font-medium">Karyawan</th>
-                  <th className="px-4 py-3.5 font-medium">Status</th>
-                  {canManage && <th className="px-5 py-3.5 text-right font-medium">Aksi</th>}
+                  <th className="th-cell">Kode</th>
+                  <th className="th-cell">Lokasi</th>
+                  <th className="th-cell">Koordinat</th>
+                  <th className="th-cell">Geofence</th>
+                  <th className="th-cell">Karyawan</th>
+                  <th className="th-cell">Status</th>
+                  {canManage && <th className="th-cell text-right">Aksi</th>}
                 </tr>
               </thead>
-              <tbody className="divide-y divide-zinc-100">
+              <tbody className="divide-y divide-line/80">
                 {loading && offices.length === 0 ? (
-                  <SkeletonRows cols={canManage ? 7 : 6} />
+                  <TableSkeleton cols={canManage ? 7 : 6} rows={4} />
                 ) : offices.length === 0 ? (
-                  <EmptyRow cols={canManage ? 7 : 6} text="Belum ada lokasi kantor." />
+                  <tr>
+                    <td colSpan={canManage ? 7 : 6} className="table-stack-plain">
+                      <EmptyState icon={<IconBuilding size={22} />} title="Belum ada lokasi kantor" description="Tambahkan lokasi dan radius geofence untuk validasi absensi berbasis GPS." />
+                    </td>
+                  </tr>
                 ) : (
                   offices.map((o) => (
-                    <tr key={o.id} className="transition-colors hover:bg-[#fafaf9]">
-                      <td className="px-5 py-3.5 font-mono text-[13px] font-medium text-ink">{o.code}</td>
-                      <td className="px-4 py-3.5">
+                    <tr key={o.id} className="transition-colors hover:bg-subtle/50">
+                      <td className="td-cell" data-label="Kode"><span className="badge-neutral font-mono text-[11px]">{o.code}</span></td>
+                      <td className="td-cell" data-label="Lokasi">
                         <p className="font-medium text-ink">{o.name}</p>
-                        {o.address && <p className="text-xs text-muted">{o.address}</p>}
+                        {o.address && <p className="mt-0.5 text-xs text-muted">{o.address}</p>}
                       </td>
-                      <td className="px-4 py-3.5 font-mono text-[12px] text-muted">
+                      <td className="td-cell font-mono text-[12px] text-muted" data-label="Koordinat">
                         {o.latitude.toFixed(5)}, {o.longitude.toFixed(5)}
-                        <div className="text-[11px]">{o.timezone}</div>
+                        <div className="text-[10px] text-faint">{o.timezone}</div>
                       </td>
-                      <td className="px-4 py-3.5 font-mono text-[13px]">{o.geofence_radius_meters} m</td>
-                      <td className="px-4 py-3.5 font-mono text-[13px]">{o.employee_count}</td>
-                      <td className="px-4 py-3.5">
-                        <StatusPill active={o.is_active} />
-                      </td>
+                      <td className="td-cell font-mono tabular-nums" data-label="Geofence">{o.geofence_radius_meters} m</td>
+                      <td className="td-cell font-mono tabular-nums" data-label="Karyawan">{o.employee_count}</td>
+                      <td className="td-cell" data-label="Status"><StatusBadge tone={o.is_active ? "success" : "neutral"} dot>{o.is_active ? "Aktif" : "Nonaktif"}</StatusBadge></td>
                       {canManage && (
-                        <td className="px-5 py-3.5 text-right">
+                        <td className="td-cell text-right" data-label="Aksi">
                           <button
-                            className="text-sm font-medium text-ink underline-offset-4 hover:underline"
+                            type="button"
+                            className="inline-flex items-center gap-1 text-xs font-medium text-brand hover:underline underline-offset-4"
                             onClick={() => {
                               setModalErr(null);
                               setModal({ type: "office", item: o });
                             }}
                           >
-                            Ubah
+                            <IconPencil size={13} /> Ubah
                           </button>
                         </td>
                       )}
@@ -334,22 +386,10 @@ export function OrgClient({ canManage }: { canManage: boolean }) {
           )}
         </div>
 
-        {pages > 1 && (
-          <div className="flex items-center justify-between border-t border-zinc-200 px-5 py-3 text-sm">
-            <span className="font-mono text-xs text-muted">
-              Halaman {page} dari {pages}
-            </span>
-            <div className="flex gap-2">
-              <button className="btn-secondary min-h-9 px-3 text-xs" disabled={page <= 1} onClick={() => setPage((p) => p - 1)}>
-                Sebelumnya
-              </button>
-              <button className="btn-secondary min-h-9 px-3 text-xs" disabled={page >= pages} onClick={() => setPage((p) => p + 1)}>
-                Berikutnya
-              </button>
-            </div>
-          </div>
-        )}
-      </div>
+        {currentRows.length > 0 || loading ? (
+          <Pagination page={page} pages={pages} total={total} label={TAB_LABEL[tab].toLowerCase()} onPrev={() => setPage((p) => p - 1)} onNext={() => setPage((p) => p + 1)} />
+        ) : null}
+      </section>
 
       <OrgModals
         modal={modal}
@@ -362,37 +402,5 @@ export function OrgClient({ canManage }: { canManage: boolean }) {
         onSaveOffice={(id, body) => save("/org/office-locations", id, body, "Lokasi kantor")}
       />
     </div>
-  );
-}
-
-function StatusPill({ active }: { active: boolean }) {
-  return (
-    <span className={`badge ${active ? "bg-emerald-100 text-emerald-800" : "bg-zinc-200 text-zinc-700"}`}>
-      {active ? "Aktif" : "Nonaktif"}
-    </span>
-  );
-}
-
-function SkeletonRows({ cols }: { cols: number }) {
-  return (
-    <>
-      {Array.from({ length: 4 }).map((_, i) => (
-        <tr key={i}>
-          <td colSpan={cols} className="px-5 py-4">
-            <div className="h-5 animate-pulse rounded bg-surface" />
-          </td>
-        </tr>
-      ))}
-    </>
-  );
-}
-
-function EmptyRow({ cols, text }: { cols: number; text: string }) {
-  return (
-    <tr>
-      <td colSpan={cols} className="px-5 py-10 text-center text-sm text-muted">
-        {text}
-      </td>
-    </tr>
   );
 }

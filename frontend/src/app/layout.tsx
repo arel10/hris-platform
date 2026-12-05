@@ -1,29 +1,22 @@
 import "./globals.css";
 import type { Metadata } from "next";
-import { DM_Mono, Instrument_Sans } from "next/font/google";
+import { Poppins } from "next/font/google";
 
-const instrumentSans = Instrument_Sans({
+const poppins = Poppins({
   subsets: ["latin"],
   weight: ["400", "500", "600", "700"],
-  variable: "--font-instrument-sans",
-  display: "swap",
-});
-
-const dmMono = DM_Mono({
-  subsets: ["latin"],
-  weight: ["400", "500"],
-  variable: "--font-dm-mono",
+  variable: "--font-poppins",
   display: "swap",
 });
 
 export const metadata: Metadata = {
-  title: "HRIS Platform — Portal SDM & Administrasi",
-  description: "Sistem manajemen SDM, absensi, cuti, dan penggajian internal perusahaan.",
+  title: "Ranah — Sistem Manajemen SDM",
+  description: "Ranah: ruang kerja terpadu untuk pengelolaan organisasi, karyawan, kehadiran, cuti, dan penggajian.",
 };
 
 export default function RootLayout({ children }: { children: React.ReactNode }) {
   return (
-    <html lang="id" className={`${instrumentSans.variable} ${dmMono.variable}`}>
+    <html lang="id" className={poppins.variable}>
       <body>{children}</body>
     </html>
   );

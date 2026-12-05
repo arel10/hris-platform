@@ -55,5 +55,5 @@ export async function proxy(req: NextRequest) {
 }
 
 export const config = {
-  matcher: ["/((?!api/|_next/|favicon.ico|forbidden).*)"],
+  matcher: ["/((?!api/|_next/|favicon\\.ico|icon\\.png|ranah-logo\\.png|forbidden|.*\\.(?:png|jpg|jpeg|svg|webp|ico)$).*)"],
 };

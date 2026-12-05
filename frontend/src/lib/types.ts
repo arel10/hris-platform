@@ -154,20 +154,20 @@ export function can(me: Me, code: string): boolean {
 
 export const EMP_STATUS_LABEL: Record<string, string> = {
   ACTIVE: "Aktif",
-  PROBATION: "Probation",
+  PROBATION: "Masa Percobaan",
   ON_LEAVE: "Cuti Panjang",
   RESIGNED: "Resign",
-  TERMINATED: "PHK",
+  TERMINATED: "Berhenti",
   RETIRED: "Pensiun",
 };
 
 export const EMP_STATUS_STYLE: Record<string, string> = {
-  ACTIVE: "bg-emerald-100 text-emerald-800",
-  PROBATION: "bg-amber-100 text-amber-800",
-  ON_LEAVE: "bg-sky-100 text-sky-800",
-  RESIGNED: "bg-zinc-200 text-zinc-700",
-  TERMINATED: "bg-red-100 text-red-700",
-  RETIRED: "bg-zinc-200 text-zinc-700",
+  ACTIVE: "badge border-emerald-200 bg-emerald-50 text-emerald-700",
+  PROBATION: "badge border-amber-200 bg-amber-50 text-amber-800",
+  ON_LEAVE: "badge border-teal-200 bg-teal-50 text-teal-800",
+  RESIGNED: "badge border-line bg-subtle text-muted",
+  TERMINATED: "badge border-red-200 bg-red-50 text-red-700",
+  RETIRED: "badge border-line bg-subtle text-muted",
 };
 
 export const DOC_TYPE_LABEL: Record<string, string> = {

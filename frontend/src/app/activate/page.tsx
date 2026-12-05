@@ -5,6 +5,7 @@ import { useRouter, useSearchParams } from "next/navigation";
 import Link from "next/link";
 import { api, ApiError } from "@/lib/api";
 import { AuthShell, FormError } from "@/components/auth-shell";
+import { IconCheckCircle, IconLock, IconMail } from "@/components/icons";
 
 function ActivateForm() {
   const router = useRouter();
@@ -41,40 +42,103 @@ function ActivateForm() {
   }
 
   if (!token) {
-    return <AuthShell title="Tautan tidak valid"><p className="text-sm text-zinc-600">Tautan aktivasi tidak lengkap. Gunakan tautan dari email Anda.</p></AuthShell>;
-  }
-  if (done) {
     return (
-      <AuthShell title="Akun aktif" subtitle="Password berhasil disimpan.">
-        <Link href="/login" className="btn-primary w-full">Masuk sekarang</Link>
+      <AuthShell
+        eyebrow="Aktivasi akun"
+        title="Tautan tidak valid"
+        subtitle="Tautan aktivasi tidak lengkap atau sudah kedaluwarsa."
+      >
+        <div className="rounded-lg border border-amber-200 bg-amber-50 px-4 py-3 text-sm leading-relaxed text-amber-900">
+          Gunakan tautan aktivasi terbaru dari email Anda. Tautan hanya berlaku 48 jam sejak dikirim.
+        </div>
+        <Link href="/login" className="btn-secondary mt-4 w-full">
+          <IconMail size={15} />
+          Kembali ke halaman masuk
+        </Link>
       </AuthShell>
     );
   }
+
+  if (done) {
+    return (
+      <AuthShell
+        eyebrow="Aktivasi akun"
+        title="Akun berhasil aktif"
+        subtitle="Password Anda telah disimpan. Anda dapat masuk menggunakan email perusahaan dan password baru."
+      >
+        <div className="flex flex-col items-center gap-3 rounded-xl border border-emerald-200 bg-emerald-50 px-5 py-6 text-center">
+          <span className="grid h-12 w-12 place-items-center rounded-full border border-emerald-200 bg-white text-emerald-600">
+            <IconCheckCircle size={24} />
+          </span>
+          <p className="text-sm leading-relaxed text-emerald-900">
+            Akun Anda siap digunakan. Jika role Anda mewajibkan 2FA, Anda akan diarahkan untuk mengaktifkannya saat masuk.
+          </p>
+        </div>
+        <Link href="/login" className="btn-primary mt-4 w-full">
+          <IconLock size={15} />
+          Masuk sekarang
+        </Link>
+      </AuthShell>
+    );
+  }
+
   return (
-    <AuthShell title="Aktivasi akun" subtitle="Buat password untuk mengaktifkan akun Anda.">
+    <AuthShell
+      eyebrow="Aktivasi akun"
+      title="Buat kata sandi akun"
+      subtitle="Tetapkan kata sandi yang kuat untuk mengaktifkan akun Ranah Anda."
+    >
       <form onSubmit={submit} className="space-y-4">
         <div>
           <label className="label" htmlFor="pw">Password baru</label>
-          <input id="pw" type="password" className="input" autoComplete="new-password" required minLength={10}
-            value={password} onChange={(e) => setPassword(e.target.value)} />
-          <p className="mt-1 text-xs text-zinc-500">Minimal 10 karakter: huruf besar, huruf kecil, dan angka/simbol.</p>
+          <input
+            id="pw"
+            type="password"
+            className="input"
+            autoComplete="new-password"
+            required
+            minLength={10}
+            value={password}
+            onChange={(e) => setPassword(e.target.value)}
+          />
+          <p className="field-hint">Minimal 10 karakter: huruf besar, huruf kecil, dan angka/simbol.</p>
         </div>
         <div>
           <label className="label" htmlFor="pw2">Ulangi password</label>
-          <input id="pw2" type="password" className="input" autoComplete="new-password" required
-            value={confirm} onChange={(e) => setConfirm(e.target.value)} />
+          <input
+            id="pw2"
+            type="password"
+            className="input"
+            autoComplete="new-password"
+            required
+            value={confirm}
+            onChange={(e) => setConfirm(e.target.value)}
+          />
         </div>
-        <label className="flex items-start gap-2 text-sm text-zinc-700">
-          <input type="checkbox" className="mt-1" checked={accept} onChange={(e) => setAccept(e.target.checked)} />
-          <span>Saya telah membaca dan menyetujui Pemberitahuan Privasi Data Karyawan (UU PDP).</span>
+        <label className="flex items-start gap-2.5 rounded-xl border border-line bg-subtle/60 px-3.5 py-3 text-[13px] leading-relaxed text-muted">
+          <input
+            type="checkbox"
+            className="mt-0.5 h-4 w-4 accent-accent"
+            checked={accept}
+            onChange={(e) => setAccept(e.target.checked)}
+          />
+          <span>
+            Saya telah membaca dan menyetujui Pemberitahuan Privasi Data Karyawan (UU PDP).
+          </span>
         </label>
         <FormError message={error} />
-        <button className="btn-primary w-full" disabled={busy || !accept}>{busy ? "Memproses…" : "Aktifkan akun"}</button>
+        <button className="btn-primary w-full" disabled={busy || !accept}>
+          {busy ? "Memproses…" : "Aktifkan akun"}
+        </button>
       </form>
     </AuthShell>
   );
 }
 
 export default function ActivatePage() {
-  return <Suspense><ActivateForm /></Suspense>;
+  return (
+    <Suspense>
+      <ActivateForm />
+    </Suspense>
+  );
 }

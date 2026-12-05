@@ -1,10 +1,22 @@
 "use client";
 
 import Link from "next/link";
+import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useState } from "react";
 import { api, apiDownload, ApiError, type Scope } from "@/lib/api";
 import { useDebouncedValue } from "@/lib/use-debounce";
-import { FormError } from "@/components/auth-shell";
+import { EmployeeCreateModal } from "@/components/employee-create-modal";
+import { Alert, Avatar, EmptyState, PageHeader, Pagination, StatCard, TableSkeleton } from "@/components/ui";
+import {
+  IconDownload,
+  IconFileText,
+  IconFilter,
+  IconList,
+  IconPlus,
+  IconRefresh,
+  IconSearch,
+  IconUsers,
+} from "@/components/icons";
 import {
   EMP_STATUS_LABEL,
   EMP_STATUS_STYLE,
@@ -19,6 +31,7 @@ interface Props {
   canCreate: boolean;
   canImport: boolean;
   canExport: boolean;
+  canAssignRole: boolean;
 }
 
 const EMPTY_FILTERS = {
@@ -30,13 +43,22 @@ const EMPTY_FILTERS = {
   status: "",
 };
 
+const SCOPE_LABEL: Partial<Record<Scope, string>> = {
+  ALL: "Seluruh organisasi",
+  DEPARTMENT: "Departemen Anda",
+  DIRECT_REPORTS: "Bawahan langsung",
+  SELF: "Data pribadi",
+  LIMITED: "Akses terbatas",
+};
+
 const SCOPE_HINT: Partial<Record<Scope, string>> = {
   DIRECT_REPORTS: "Menampilkan bawahan langsung dalam tim Anda.",
   SELF: "Menampilkan data kepegawaian Anda sendiri.",
   LIMITED: "Akses terbatas: kolom kontak pribadi disembunyikan sesuai kebijakan privasi.",
 };
 
-export function EmployeesClient({ readScope, canCreate, canImport, canExport }: Props) {
+export function EmployeesClient({ readScope, canCreate, canImport, canExport, canAssignRole }: Props) {
+  const router = useRouter();
   const [items, setItems] = useState<EmployeeListItem[]>([]);
   const [depts, setDepts] = useState<Department[]>([]);
   const [positions, setPositions] = useState<Position[]>([]);
@@ -46,9 +68,12 @@ export function EmployeesClient({ readScope, canCreate, canImport, canExport }: 
   const [page, setPage] = useState(1);
   const [pages, setPages] = useState(1);
   const [total, setTotal] = useState(0);
+  const [perPage, setPerPage] = useState(20);
+  const [density, setDensity] = useState<"compact" | "comfortable">("compact");
   const [loading, setLoading] = useState(true);
   const [exporting, setExporting] = useState<"xlsx" | "pdf" | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [createOpen, setCreateOpen] = useState(false);
 
   useEffect(() => {
     Promise.all([
@@ -81,7 +106,7 @@ export function EmployeesClient({ readScope, canCreate, canImport, canExport }: 
       setLoading(true);
       try {
         const { data, meta } = await api<EmployeeListItem[]>(
-          `/employees?${buildQuery({ page: String(page), per_page: "20" }, debouncedQ)}`,
+          `/employees?${buildQuery({ page: String(page), per_page: String(perPage) }, debouncedQ)}`,
           { signal },
         );
         setItems(data);
@@ -95,7 +120,7 @@ export function EmployeesClient({ readScope, canCreate, canImport, canExport }: 
         if (!signal?.aborted) setLoading(false);
       }
     },
-    [page, debouncedQ, buildQuery],
+    [page, perPage, debouncedQ, buildQuery],
   );
 
   useEffect(() => {
@@ -123,70 +148,90 @@ export function EmployeesClient({ readScope, canCreate, canImport, canExport }: 
   }
 
   const hasFilter = Object.values(filters).some(Boolean);
+  const activeFilterCount = Object.values(filters).filter(Boolean).length;
+  const rowPadding = density === "compact" ? "py-2.5" : "py-3.5";
 
   return (
     <div className="enter-up space-y-6">
-      <div className="flex flex-wrap items-end justify-between gap-4 border-b border-zinc-200/80 pb-6">
-        <div>
-          <p className="font-mono text-[13px] text-muted">SDM · Direktori Karyawan</p>
-          <h1 className="mt-1 text-[28px] font-medium leading-tight tracking-[-0.028em] text-ink">
-            Karyawan
-          </h1>
-          <p className="mt-1.5 text-[15px] text-muted">
+      <PageHeader
+        eyebrow="Manajemen SDM"
+        title={readScope === "DIRECT_REPORTS" ? "Tim Saya" : "Karyawan"}
+        description={
+          <>
             {total} karyawan terdata.{SCOPE_HINT[readScope] ? ` ${SCOPE_HINT[readScope]}` : ""}
-          </p>
-        </div>
+          </>
+        }
+        actions={
+          <>
+            {canExport && (
+              <>
+                <button type="button" className="btn-secondary btn-sm" disabled={exporting !== null} onClick={() => doExport("xlsx")}>
+                  <IconDownload size={15} />
+                  {exporting === "xlsx" ? "Mengekspor…" : "Excel"}
+                </button>
+                <button type="button" className="btn-secondary btn-sm" disabled={exporting !== null} onClick={() => doExport("pdf")}>
+                  <IconFileText size={15} />
+                  {exporting === "pdf" ? "Mengekspor…" : "PDF"}
+                </button>
+              </>
+            )}
+            {canImport && (
+              <Link href="/employees/import" className="btn-secondary btn-sm">
+                <IconFileText size={15} />
+                Import Excel
+              </Link>
+            )}
+            {canCreate && (
+              <button type="button" className="btn-primary btn-sm" onClick={() => setCreateOpen(true)}>
+                <IconPlus size={15} />
+                Tambah karyawan
+              </button>
+            )}
+          </>
+        }
+      />
 
-        <div className="flex flex-wrap items-center gap-2">
-          {canExport && (
-            <>
-              <button
-                type="button"
-                className="btn-secondary"
-                disabled={exporting !== null}
-                onClick={() => doExport("xlsx")}
-              >
-                {exporting === "xlsx" ? "Mengekspor…" : "Export Excel"}
-              </button>
-              <button
-                type="button"
-                className="btn-secondary"
-                disabled={exporting !== null}
-                onClick={() => doExport("pdf")}
-              >
-                {exporting === "pdf" ? "Mengekspor…" : "Export PDF"}
-              </button>
-            </>
-          )}
-          {canImport && (
-            <Link href="/employees/import" className="btn-secondary">
-              Import Excel
-            </Link>
-          )}
-          {canCreate && (
-            <Link href="/employees/new" className="btn-primary">
-              + Tambah Karyawan
-            </Link>
-          )}
-        </div>
+      <div className="grid gap-4 sm:grid-cols-3">
+        <StatCard label="Total karyawan" value={total} hint="Sesuai cakupan akses dan filter aktif." icon={<IconUsers size={17} />} />
+        <StatCard label="Cakupan data" value={SCOPE_LABEL[readScope] ?? readScope} hint="Data scope pada sesi ini." icon={<IconFilter size={17} />} tone="info" />
+        <StatCard label="Filter aktif" value={activeFilterCount} hint={hasFilter ? "Klik reset untuk menampilkan semua data." : "Belum ada filter yang diterapkan."} icon={<IconList size={17} />} tone="neutral" />
       </div>
 
-      {/* Filters */}
-      <div className="card space-y-3 p-4">
-        <div className="grid gap-3 md:grid-cols-3 lg:grid-cols-6">
-          <input
-            className="input md:col-span-2"
-            placeholder="Cari nama, kode, email, atau NIK 16 digit…"
-            value={filters.q}
-            onChange={setField("q")}
-            aria-label="Cari karyawan"
-          />
-          <select
-            className="input"
-            value={filters.department_id}
-            onChange={setField("department_id")}
-            aria-label="Filter departemen"
-          >
+      <section className="card p-4 sm:p-5">
+        <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h2 className="text-[15px] font-semibold text-ink">Filter &amp; pencarian</h2>
+            <p className="text-xs text-muted">Cari berdasarkan nama, kode karyawan, email, atau NIK.</p>
+          </div>
+          {hasFilter && (
+            <button
+              type="button"
+              className="btn-ghost btn-sm text-brand hover:bg-brand-soft"
+              onClick={() => {
+                setFilters(EMPTY_FILTERS);
+                setPage(1);
+              }}
+            >
+              <IconRefresh size={14} />
+              Reset filter
+            </button>
+          )}
+        </div>
+
+        <div className="grid gap-3 md:grid-cols-3 xl:grid-cols-6">
+          <div className="relative md:col-span-2">
+            <span className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-faint">
+              <IconSearch size={16} />
+            </span>
+            <input
+              className="input pl-9"
+              placeholder="Cari nama, kode, email, atau NIK…"
+              value={filters.q}
+              onChange={setField("q")}
+              aria-label="Cari karyawan"
+            />
+          </div>
+          <select className="input" value={filters.department_id} onChange={setField("department_id")} aria-label="Filter departemen">
             <option value="">Semua departemen</option>
             {depts.map((d) => (
               <option key={d.id} value={d.id}>
@@ -194,12 +239,7 @@ export function EmployeesClient({ readScope, canCreate, canImport, canExport }: 
               </option>
             ))}
           </select>
-          <select
-            className="input"
-            value={filters.position_id}
-            onChange={setField("position_id")}
-            aria-label="Filter jabatan"
-          >
+          <select className="input" value={filters.position_id} onChange={setField("position_id")} aria-label="Filter jabatan">
             <option value="">Semua jabatan</option>
             {positions.map((p) => (
               <option key={p.id} value={p.id}>
@@ -207,12 +247,7 @@ export function EmployeesClient({ readScope, canCreate, canImport, canExport }: 
               </option>
             ))}
           </select>
-          <select
-            className="input"
-            value={filters.office_location_id}
-            onChange={setField("office_location_id")}
-            aria-label="Filter lokasi kantor"
-          >
+          <select className="input" value={filters.office_location_id} onChange={setField("office_location_id")} aria-label="Filter lokasi kantor">
             <option value="">Semua lokasi</option>
             {offices.map((o) => (
               <option key={o.id} value={o.id}>
@@ -221,22 +256,12 @@ export function EmployeesClient({ readScope, canCreate, canImport, canExport }: 
             ))}
           </select>
           <div className="grid grid-cols-2 gap-2">
-            <select
-              className="input px-2.5"
-              value={filters.employment_type}
-              onChange={setField("employment_type")}
-              aria-label="Filter tipe kontrak"
-            >
+            <select className="input" value={filters.employment_type} onChange={setField("employment_type")} aria-label="Filter tipe kontrak">
               <option value="">Tipe</option>
               <option value="PERMANENT">Tetap</option>
               <option value="PKWT">PKWT</option>
             </select>
-            <select
-              className="input px-2.5"
-              value={filters.status}
-              onChange={setField("status")}
-              aria-label="Filter status"
-            >
+            <select className="input" value={filters.status} onChange={setField("status")} aria-label="Filter status">
               <option value="">Status</option>
               {Object.entries(EMP_STATUS_LABEL).map(([k, v]) => (
                 <option key={k} value={k}>
@@ -246,85 +271,134 @@ export function EmployeesClient({ readScope, canCreate, canImport, canExport }: 
             </select>
           </div>
         </div>
-        {hasFilter && (
-          <button
-            type="button"
-            className="text-[13px] font-medium text-muted underline-offset-2 hover:text-ink hover:underline"
-            onClick={() => {
-              setFilters(EMPTY_FILTERS);
-              setPage(1);
-            }}
-          >
-            Reset semua filter
-          </button>
-        )}
-      </div>
+      </section>
 
-      <FormError message={error} />
+      {error && <Alert tone="danger" title="Gagal memuat data" onClose={() => setError(null)}>{error}</Alert>}
 
-      <div className={`card overflow-hidden transition-opacity ${loading && items.length > 0 ? "opacity-70" : ""}`}>
+      <section className={`table-shell transition-opacity ${loading && items.length > 0 ? "opacity-70" : ""}`}>
+        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-line px-4 py-3">
+          <div className="flex items-center gap-2">
+            <span className="text-[13px] font-medium text-ink">Daftar karyawan</span>
+            <span className="badge-neutral">{total} data</span>
+          </div>
+          <div className="flex items-center gap-2">
+            <label className="flex items-center gap-1.5 text-xs text-muted">
+              Tampilkan
+              <select
+                className="h-8 rounded-md border border-line bg-white px-1.5 text-xs text-ink"
+                value={perPage}
+                onChange={(e) => {
+                  setPerPage(Number(e.target.value));
+                  setPage(1);
+                }}
+                aria-label="Jumlah baris per halaman"
+              >
+                <option value={20}>20</option>
+                <option value={50}>50</option>
+                <option value={100}>100</option>
+              </select>
+            </label>
+            <div className="flex rounded-md border border-line p-0.5" role="group" aria-label="Kepadatan tabel">
+              <button
+                type="button"
+                onClick={() => setDensity("compact")}
+                aria-pressed={density === "compact"}
+                className={`rounded px-2 py-1 text-[11px] font-medium transition-colors ${density === "compact" ? "bg-brand-soft text-brand" : "text-muted hover:text-ink"}`}
+              >
+                Compact
+              </button>
+              <button
+                type="button"
+                onClick={() => setDensity("comfortable")}
+                aria-pressed={density === "comfortable"}
+                className={`rounded px-2 py-1 text-[11px] font-medium transition-colors ${density === "comfortable" ? "bg-brand-soft text-brand" : "text-muted hover:text-ink"}`}
+              >
+                Nyaman
+              </button>
+            </div>
+          </div>
+        </div>
+
         <div className="overflow-x-auto">
-          <table className="w-full text-left text-sm">
-            <thead className="border-b border-zinc-200 bg-[#fafaf9] font-mono text-[12px] text-muted">
+          <table className="table-stack w-full min-w-[880px] text-left max-md:min-w-0">
+            <thead className="sticky top-0 z-10 border-b border-line bg-subtle">
               <tr>
-                <th className="px-5 py-3.5 font-medium">Karyawan</th>
-                <th className="px-4 py-3.5 font-medium">Departemen &amp; Jabatan</th>
-                <th className="px-4 py-3.5 font-medium">Lokasi</th>
-                <th className="px-4 py-3.5 font-medium">Tipe</th>
-                <th className="px-4 py-3.5 font-medium">Status</th>
-                <th className="px-5 py-3.5 text-right font-medium">Detail</th>
+                <th className="th-cell">Karyawan</th>
+                <th className="th-cell">Departemen &amp; jabatan</th>
+                <th className="th-cell">Lokasi</th>
+                <th className="th-cell">Tipe</th>
+                <th className="th-cell">Status</th>
+                <th className="th-cell text-right">Aksi</th>
               </tr>
             </thead>
-            <tbody className="divide-y divide-zinc-100">
+            <tbody className="divide-y divide-line/80">
               {loading && items.length === 0 ? (
-                Array.from({ length: 5 }).map((_, i) => (
-                  <tr key={i}>
-                    <td colSpan={6} className="px-5 py-4">
-                      <div className="h-5 animate-pulse rounded bg-surface" />
-                    </td>
-                  </tr>
-                ))
+                <TableSkeleton cols={6} rows={5} />
               ) : items.length === 0 ? (
                 <tr>
-                  <td colSpan={6} className="px-5 py-12 text-center text-sm text-muted">
-                    Tidak ada karyawan yang cocok dengan kriteria pencarian.
+                  <td colSpan={6} className="table-stack-plain">
+                    <EmptyState
+                      icon={<IconUsers size={22} />}
+                      title="Belum ada karyawan yang cocok"
+                      description="Coba ubah kata kunci atau reset filter untuk melihat seluruh data."
+                      action={
+                        hasFilter ? (
+                          <button
+                            type="button"
+                            className="btn-secondary btn-sm"
+                            onClick={() => {
+                              setFilters(EMPTY_FILTERS);
+                              setPage(1);
+                            }}
+                          >
+                            <IconRefresh size={14} />
+                            Reset filter
+                          </button>
+                        ) : undefined
+                      }
+                    />
                   </td>
                 </tr>
               ) : (
                 items.map((emp) => (
-                  <tr key={emp.id} className="transition-colors hover:bg-[#fafaf9]">
-                    <td className="px-5 py-3.5">
-                      <Link href={`/employees/${emp.id}`} className="font-medium text-ink hover:underline">
-                        {emp.full_name}
-                      </Link>
-                      <div className="mt-0.5 flex flex-wrap items-center gap-2 font-mono text-xs text-muted">
-                        <span>{emp.employee_code}</span>
-                        <span>·</span>
-                        <span>{emp.email}</span>
+                  <tr key={emp.id} className="group transition-colors hover:bg-subtle/50">
+                    <td className={`td-cell ${rowPadding}`} data-label="Karyawan">
+                      <div className="flex min-w-0 items-center gap-3">
+                        <Avatar name={emp.full_name} size="md" />
+                        <div className="min-w-0">
+                          <Link href={`/employees/${emp.id}`} className="font-medium text-ink hover:text-brand hover:underline underline-offset-4">
+                            {emp.full_name}
+                          </Link>
+                          <div className="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-0.5 font-mono text-[11px] text-muted">
+                            <span>{emp.employee_code}</span>
+                            <span className="text-faint">·</span>
+                            <span className="truncate">{emp.email}</span>
+                          </div>
+                        </div>
                       </div>
                     </td>
-                    <td className="px-4 py-3.5">
+                    <td className={`td-cell ${rowPadding}`} data-label="Departemen & jabatan">
                       <p className="text-ink">{emp.position_title ?? "—"}</p>
                       <p className="text-xs text-muted">{emp.department_name ?? "—"}</p>
                     </td>
-                    <td className="px-4 py-3.5 text-muted">{emp.office_location_name ?? "—"}</td>
-                    <td className="px-4 py-3.5 font-mono text-xs text-ink">
-                      {emp.employment_type === "PERMANENT" ? "Tetap" : emp.employment_type ?? "—"}
+                    <td className={`td-cell ${rowPadding} text-muted`} data-label="Lokasi">
+                      {emp.office_location_name ?? "—"}
                     </td>
-                    <td className="px-4 py-3.5">
-                      <span className={`badge ${EMP_STATUS_STYLE[emp.employment_status] ?? "bg-zinc-100 text-zinc-700"}`}>
-                        {EMP_STATUS_LABEL[emp.employment_status] ?? emp.employment_status}
-                      </span>
-                      {emp.user_status === "PENDING_ACTIVATION" && (
-                        <span className="ml-1.5 badge bg-amber-50 text-amber-700">Belum aktivasi</span>
-                      )}
+                    <td className={`td-cell ${rowPadding}`} data-label="Tipe">
+                      <span className="badge-neutral font-mono text-[11px]">{emp.employment_type === "PERMANENT" ? "Tetap" : emp.employment_type ?? "—"}</span>
                     </td>
-                    <td className="px-5 py-3.5 text-right">
-                      <Link
-                        href={`/employees/${emp.id}`}
-                        className="text-sm font-medium text-ink underline-offset-4 hover:underline"
-                      >
-                        Buka →
+                    <td className={`td-cell ${rowPadding}`} data-label="Status">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <span className={EMP_STATUS_STYLE[emp.employment_status] ?? "badge border-line bg-subtle text-muted"}>
+                          {EMP_STATUS_LABEL[emp.employment_status] ?? emp.employment_status}
+                        </span>
+                        {emp.user_status === "PENDING_ACTIVATION" && <span className="badge-warning">Belum aktivasi</span>}
+                      </div>
+                    </td>
+                    <td className={`td-cell ${rowPadding} text-right`} data-label="Aksi">
+                      <Link href={`/employees/${emp.id}`} className="inline-flex items-center gap-1 text-xs font-medium text-brand hover:underline underline-offset-4">
+                        Buka
+                        <span aria-hidden="true">→</span>
                       </Link>
                     </td>
                   </tr>
@@ -334,22 +408,18 @@ export function EmployeesClient({ readScope, canCreate, canImport, canExport }: 
           </table>
         </div>
 
-        {pages > 1 && (
-          <div className="flex items-center justify-between border-t border-zinc-200 px-5 py-3 text-sm">
-            <span className="font-mono text-xs text-muted">
-              Halaman {page} dari {pages} ({total} karyawan)
-            </span>
-            <div className="flex gap-2">
-              <button className="btn-secondary min-h-9 px-3 text-xs" disabled={page <= 1} onClick={() => setPage((p) => p - 1)}>
-                Sebelumnya
-              </button>
-              <button className="btn-secondary min-h-9 px-3 text-xs" disabled={page >= pages} onClick={() => setPage((p) => p + 1)}>
-                Berikutnya
-              </button>
-            </div>
-          </div>
-        )}
-      </div>
+        <Pagination page={page} pages={pages} total={total} label="karyawan" onPrev={() => setPage((p) => p - 1)} onNext={() => setPage((p) => p + 1)} />
+      </section>
+
+      <EmployeeCreateModal
+        open={createOpen}
+        canAssignRole={canAssignRole}
+        onClose={() => setCreateOpen(false)}
+        onCreated={(id, activationSent) => {
+          setCreateOpen(false);
+          router.push(`/employees/${id}?created=${activationSent ? "sent" : "failed"}`);
+        }}
+      />
     </div>
   );
 }

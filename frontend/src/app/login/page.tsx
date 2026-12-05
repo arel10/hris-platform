@@ -10,18 +10,11 @@ type CodeMode = "totp" | "recovery";
 
 function ArrowIcon() {
   return (
-    <svg
-      width="16"
-      height="16"
-      viewBox="0 0 16 16"
-      fill="none"
-      aria-hidden="true"
-      className="btn-arrow"
-    >
+    <svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true" className="btn-arrow">
       <path
         d="M3.5 8H12.5M12.5 8L8.5 4M12.5 8L8.5 12"
         stroke="currentColor"
-        strokeWidth="1.5"
+        strokeWidth="1.6"
         strokeLinecap="round"
         strokeLinejoin="round"
       />
@@ -115,19 +108,19 @@ export default function LoginPage() {
   if (step === "code") {
     return (
       <AuthShell
-        eyebrow="Langkah 2 dari 2 · 2FA"
-        title="Verifikasi dua langkah"
+        eyebrow="Verifikasi Dua Langkah"
+        title="Konfirmasi identitas Anda"
         subtitle={
           codeMode === "totp"
-            ? "Masukkan kode 6 digit dari aplikasi authenticator Anda untuk membuka sesi penuh."
-            : "Masukkan salah satu recovery code 10 karakter yang Anda simpan saat setup 2FA."
+            ? "Masukkan kode 6 digit dari aplikasi authenticator Anda untuk melanjutkan ke Ranah."
+            : "Masukkan salah satu recovery code 10 karakter yang Anda simpan saat aktivasi 2FA."
         }
-        footerNote="Kehilangan perangkat authenticator dan recovery code? Hubungi Super Admin untuk reset 2FA setelah verifikasi identitas."
+        footerNote="Kehilangan perangkat authenticator dan recovery code? Hubungi administrator sistem untuk reset 2FA setelah verifikasi identitas."
       >
         <div
           role="tablist"
           aria-label="Metode verifikasi"
-          className="mb-5 grid grid-cols-2 gap-1 rounded-lg bg-surface p-1"
+          className="mb-5 grid grid-cols-2 gap-1 rounded-xl border border-line bg-subtle p-1"
         >
           <button
             type="button"
@@ -138,8 +131,9 @@ export default function LoginPage() {
               setCode("");
               setError(null);
             }}
-            className={`min-h-10 rounded-md px-3 text-[13px] font-medium transition-colors ${codeMode === "totp" ? "bg-white text-ink shadow-xs" : "text-muted hover:text-ink"
-              }`}
+            className={`min-h-9 rounded-lg px-3 text-[13px] font-medium transition-colors ${
+              codeMode === "totp" ? "bg-ink text-white shadow-xs" : "text-muted hover:text-ink"
+            }`}
           >
             Kode 6 digit
           </button>
@@ -152,8 +146,9 @@ export default function LoginPage() {
               setCode("");
               setError(null);
             }}
-            className={`min-h-10 rounded-md px-3 text-[13px] font-medium transition-colors ${codeMode === "recovery" ? "bg-white text-ink shadow-xs" : "text-muted hover:text-ink"
-              }`}
+            className={`min-h-9 rounded-lg px-3 text-[13px] font-medium transition-colors ${
+              codeMode === "recovery" ? "bg-ink text-white shadow-xs" : "text-muted hover:text-ink"
+            }`}
           >
             Recovery code
           </button>
@@ -166,7 +161,7 @@ export default function LoginPage() {
             </label>
             <input
               id="code"
-              className="input text-center font-mono text-base tracking-[0.28em]"
+              className="input h-12 text-center text-lg font-semibold tracking-[0.28em] tabular-nums"
               inputMode={codeMode === "totp" ? "numeric" : "text"}
               autoComplete="one-time-code"
               autoFocus
@@ -187,13 +182,13 @@ export default function LoginPage() {
           <FormError message={error} />
 
           <div className="space-y-2.5 pt-1">
-            <button className="btn-primary w-full" disabled={busy || !code.trim()}>
-              <span>{busy ? "Memverifikasi…" : "Verifikasi dan masuk"}</span>
+            <button className="btn-primary min-h-11 w-full" disabled={busy || !code.trim()}>
+              <span>{busy ? "Memverifikasi…" : "Verifikasi & masuk"}</span>
               {!busy && <ArrowIcon />}
             </button>
             <button
               type="button"
-              className="btn-secondary w-full"
+              className="btn-secondary min-h-11 w-full"
               disabled={busy}
               onClick={() => {
                 setStep("credentials");
@@ -201,7 +196,7 @@ export default function LoginPage() {
                 setError(null);
               }}
             >
-              Kembali ke login
+              Kembali ke halaman masuk
             </button>
           </div>
         </form>
@@ -211,10 +206,9 @@ export default function LoginPage() {
 
   return (
     <AuthShell
-      eyebrow="Akses Internal"
       title="Masuk ke akun Anda"
-      subtitle="Gunakan email perusahaan dan password untuk membuka portal HRIS."
-      footerNote="Belum menerima tautan aktivasi atau lupa perangkat 2FA? Hubungi Super Admin atau tim HR perusahaan Anda."
+      subtitle="Masukkan email perusahaan dan kata sandi untuk melanjutkan."
+      footerNote="Belum menerima tautan aktivasi atau lupa perangkat 2FA? Hubungi tim HR atau administrator."
     >
       <form onSubmit={submitCredentials} className="space-y-4">
         <div>
@@ -224,7 +218,7 @@ export default function LoginPage() {
           <input
             id="email"
             type="email"
-            className="input"
+            className="input h-11"
             autoComplete="username"
             placeholder="nama@perusahaan.co.id"
             required
@@ -236,15 +230,15 @@ export default function LoginPage() {
 
         <div>
           <label className="label" htmlFor="password">
-            Password
+            Kata sandi
           </label>
           <div className="relative">
             <input
               id="password"
               type={showPassword ? "text" : "password"}
-              className="input pr-11"
+              className="input h-11 pr-11"
               autoComplete="current-password"
-              placeholder="Masukkan password"
+              placeholder="Masukkan kata sandi"
               required
               value={password}
               onChange={(e) => setPassword(e.target.value)}
@@ -252,9 +246,9 @@ export default function LoginPage() {
             <button
               type="button"
               onClick={() => setShowPassword((v) => !v)}
-              aria-label={showPassword ? "Sembunyikan password" : "Tampilkan password"}
+              aria-label={showPassword ? "Sembunyikan kata sandi" : "Tampilkan kata sandi"}
               aria-pressed={showPassword}
-              className="absolute inset-y-0 right-0 inline-flex w-11 items-center justify-center rounded-r-lg text-muted transition-colors hover:text-ink focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-ink"
+              className="absolute inset-y-0 right-0 inline-flex w-11 items-center justify-center rounded-r-lg text-muted transition-colors hover:text-ink"
             >
               <EyeIcon visible={showPassword} />
             </button>
@@ -263,9 +257,9 @@ export default function LoginPage() {
 
         <FormError message={error} />
 
-        <div className="pt-1">
-          <button className="btn-primary w-full" disabled={busy}>
-            <span>{busy ? "Memverifikasi kredensial…" : "Masuk ke dashboard"}</span>
+        <div className="pt-1.5">
+          <button className="btn-primary min-h-11 w-full" disabled={busy}>
+            <span>{busy ? "Memeriksa kredensial…" : "Masuk"}</span>
             {!busy && <ArrowIcon />}
           </button>
         </div>

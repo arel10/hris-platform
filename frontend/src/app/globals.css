@@ -1,50 +1,100 @@
 @import "tailwindcss";
 
 @theme {
-  --font-sans: var(--font-instrument-sans), ui-sans-serif, system-ui, "Segoe UI", Roboto, sans-serif;
-  --font-mono: var(--font-dm-mono), ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace;
+  /* Seluruh aplikasi menggunakan Poppins secara seragam */
+  --font-sans: var(--font-poppins), ui-sans-serif, system-ui, "Segoe UI", Roboto, sans-serif;
+  --font-mono: var(--font-poppins), ui-sans-serif, system-ui, "Segoe UI", Roboto, sans-serif;
 
-  /* Dealt palette: white-mint-tiles (95% neutral charcoal/white + crisp mint accent) */
-  --color-ink: #232323;
-  --color-muted: #686868;
-  --color-surface: #f3f3f3;
-  --color-mint: #a1ffcb;
-  --color-inv-bg: #232323;
-  --color-inv-surface: #303030;
-  --color-inv-muted: #a4a4a4;
+  /* Ranah Executive Palette: Obsidian Charcoal + Refined Emerald + Warm Architectural White */
+  --color-canvas: #f9fafb;
+  --color-surface: #ffffff;
+  --color-subtle: #f4f4f5;
+  --color-line: #e4e4e7;
+  --color-line-strong: #d4d4d8;
+  --color-ink: #18181b;
+  --color-muted: #52525b;
+  --color-faint: #a1a1aa;
 
-  /* Map brand tokens ke charcoal/mint agar seluruh halaman admin tetap seragam */
-  --color-brand-50: #effdf5;
-  --color-brand-100: #d5fae5;
-  --color-brand-500: #232323;
-  --color-brand-600: #232323;
-  --color-brand-700: #141414;
+  /* Primary Obsidian & Signature Ranah Emerald */
+  --color-brand: #18181b;
+  --color-brand-hover: #27272a;
+  --color-brand-soft: #f4f4f5;
+  --color-brand-50: #ecfdf5;
+  --color-brand-100: #d1fae5;
+  --color-brand-200: #a7f3d0;
+  --color-brand-500: #10b981;
+  --color-brand-600: #059669;
+  --color-brand-700: #047857;
+
+  --color-accent: #059669;
+  --color-accent-soft: #ecfdf5;
+  --color-accent-line: #a7f3d0;
+
+  /* Dark editorial surfaces */
+  --color-mint: #10b981;
+  --color-inv-bg: #111214;
+  --color-inv-surface: #1a1c20;
+  --color-inv-muted: #a1a1aa;
+
+  --shadow-card: 0 1px 2px 0 rgb(24 24 27 / 0.035), 0 4px 16px -6px rgb(24 24 27 / 0.04);
+  --shadow-pop: 0 20px 48px -18px rgb(24 24 27 / 0.22), 0 4px 12px -4px rgb(24 24 27 / 0.06);
 }
 
 :root {
+  --bg-canvas: #f9fafb;
+  --bg-surface: #ffffff;
+  --bg-subtle: #f4f4f5;
+  --border-default: #e4e4e7;
+  --border-strong: #d4d4d8;
+  --text-primary: #18181b;
+  --text-secondary: #52525b;
+  --text-muted: #a1a1aa;
+  --brand-primary: #18181b;
+  --brand-primary-hover: #27272a;
+  --brand-soft: #f4f4f5;
+  --accent-primary: #059669;
+
   --ease-ui: cubic-bezier(0.2, 0.8, 0.2, 1);
   --ease-enter: cubic-bezier(0.22, 1, 0.36, 1);
-  --line: rgba(35, 35, 35, 0.14);
-  --line-strong: rgba(35, 35, 35, 0.28);
 }
 
-html, body {
-  height: 100%;
+@layer base {
+  html {
+    height: 100%;
+    scroll-behavior: smooth;
+  }
+
+  body {
+    min-height: 100%;
+    background-color: var(--color-canvas);
+    color: var(--color-ink);
+    font-family: var(--font-sans);
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+    text-rendering: optimizeLegibility;
+  }
+
+  ::selection {
+    background: #d1fae5;
+    color: #064e3b;
+  }
+
+  :focus-visible {
+    outline: 2px solid var(--color-accent);
+    outline-offset: 2px;
+  }
+
+  input[type="date"]::-webkit-calendar-picker-indicator {
+    opacity: 0.55;
+    cursor: pointer;
+  }
 }
 
-body {
-  background-color: #ffffff;
-  color: #232323;
-  font-family: var(--font-sans);
-  -webkit-font-smoothing: antialiased;
-  -moz-osx-font-smoothing: grayscale;
-}
-
-/* Entrance once on load — transform & opacity only, zero flash under reduced motion */
-@keyframes auth-enter {
+/* ---------- Motion ---------- */
+@keyframes enter-up {
   from {
     opacity: 0;
-    transform: translateY(12px);
+    transform: translateY(10px);
   }
   to {
     opacity: 1;
@@ -52,76 +102,277 @@ body {
   }
 }
 
+@keyframes fade-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@keyframes scale-in {
+  from {
+    opacity: 0;
+    transform: translateY(8px) scale(0.985);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes pulse-soft {
+  0%,
+  100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.45;
+  }
+}
+
 .enter-up {
-  animation: auth-enter 640ms var(--ease-enter) both;
+  animation: enter-up 460ms var(--ease-enter) both;
 }
 
 .enter-up-delay {
-  animation: auth-enter 640ms var(--ease-enter) 100ms both;
+  animation: enter-up 460ms var(--ease-enter) 80ms both;
 }
 
-/* Quiet hover/press micro-interactions (fine pointer only) */
-.btn-arrow {
-  transition: transform 150ms var(--ease-ui);
+.animate-modal {
+  animation: scale-in 210ms var(--ease-enter) both;
 }
 
-/* Crisp dark grid lines for the auth visual canvas (subtle 1px architectural hairline) */
-.auth-grid-bg {
-  background-image:
-    linear-gradient(to right, rgba(255, 255, 255, 0.05) 1px, transparent 1px),
-    linear-gradient(to bottom, rgba(255, 255, 255, 0.05) 1px, transparent 1px);
-  background-size: 48px 48px;
+.animate-fade {
+  animation: fade-in 180ms var(--ease-ui) both;
 }
 
-@media (prefers-reduced-motion: reduce) {
-  .enter-up,
-  .enter-up-delay {
-    animation: none;
-  }
-  .btn-arrow {
-    transition: none;
-  }
+.skeleton {
+  animation: pulse-soft 1.6s ease-in-out infinite;
+  background: #e4e4e7;
+}
+
+/* ---------- Utilities ---------- */
+.font-mono {
+  font-family: var(--font-sans);
+  font-variant-numeric: tabular-nums;
 }
 
 @utility input {
-  @apply h-11 w-full rounded-lg border border-zinc-300 bg-white px-3.5 text-sm text-ink outline-none transition-[border-color,box-shadow] duration-150 placeholder:text-zinc-400 focus:border-ink focus:ring-[3px] focus:ring-ink/10 disabled:bg-surface disabled:text-muted;
+  @apply h-10 w-full rounded-lg border border-line bg-white px-3.5 text-[13.5px] text-ink outline-none transition-[border-color,box-shadow] duration-150 placeholder:text-faint focus:border-ink focus:ring-4 focus:ring-ink/[0.06] disabled:bg-subtle disabled:text-muted;
 }
+
 @utility btn {
-  @apply inline-flex min-h-11 items-center justify-center gap-2 rounded-lg px-5 text-sm font-medium focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ink disabled:cursor-not-allowed disabled:opacity-50;
-  transition: background-color 150ms var(--ease-ui), border-color 150ms var(--ease-ui),
-    color 150ms var(--ease-ui), transform 150ms var(--ease-ui);
+  @apply inline-flex min-h-10 items-center justify-center gap-2 rounded-lg px-4 text-[13.5px] font-medium whitespace-nowrap focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent disabled:cursor-not-allowed disabled:opacity-50;
+  transition:
+    background-color 150ms var(--ease-ui),
+    border-color 150ms var(--ease-ui),
+    color 150ms var(--ease-ui),
+    box-shadow 150ms var(--ease-ui),
+    transform 150ms var(--ease-ui);
+
   &:not(:disabled):active {
-    transition-duration: 90ms;
-    transform: translateY(1px) scale(0.985);
+    transform: translateY(1px) scale(0.99);
   }
+
   @media (hover: hover) and (pointer: fine) {
     &:not(:disabled):hover {
       transform: translateY(-1px);
     }
+
     &:not(:disabled):hover .btn-arrow {
       transform: translateX(3px);
     }
   }
+
   @media (prefers-reduced-motion: reduce) {
     transition: none;
     transform: none !important;
   }
 }
+
 @utility btn-primary {
-  @apply btn bg-ink text-white hover:bg-neutral-800;
+  @apply btn bg-ink text-white shadow-xs hover:bg-zinc-800;
 }
+
+@utility btn-accent {
+  @apply btn bg-accent text-white shadow-xs hover:bg-emerald-700;
+}
+
 @utility btn-secondary {
-  @apply btn border border-zinc-300 bg-white text-ink hover:border-zinc-400 hover:bg-surface;
+  @apply btn border border-line bg-white text-ink hover:border-line-strong hover:bg-subtle;
 }
+
+@utility btn-ghost {
+  @apply btn text-muted hover:bg-subtle hover:text-ink;
+}
+
 @utility btn-danger {
   @apply btn bg-red-600 text-white hover:bg-red-700;
 }
+
+@utility btn-sm {
+  @apply min-h-9 px-3.5 text-[13px];
+}
+
 @utility label {
   @apply mb-1.5 block text-[13px] font-medium text-ink;
 }
-@utility card {
-  @apply rounded-xl border border-zinc-200/90 bg-white;
+
+@utility field-hint {
+  @apply mt-1.5 text-xs leading-relaxed text-muted;
 }
+
+@utility card {
+  @apply rounded-2xl border border-line bg-surface shadow-card;
+}
+
+@utility card-hover {
+  @apply card transition-[border-color,box-shadow,transform] duration-200 hover:-translate-y-0.5 hover:border-zinc-300 hover:shadow-pop;
+}
+
 @utility badge {
-  @apply inline-flex items-center rounded-full px-2.5 py-0.5 text-xs font-medium;
+  @apply inline-flex items-center gap-1.5 rounded-full border border-transparent px-2.5 py-0.5 text-[11.5px] font-medium whitespace-nowrap;
+}
+
+@utility badge-success {
+  @apply badge border-emerald-200 bg-emerald-50 text-emerald-700;
+}
+
+@utility badge-warning {
+  @apply badge border-amber-200 bg-amber-50 text-amber-800;
+}
+
+@utility badge-danger {
+  @apply badge border-red-200 bg-red-50 text-red-700;
+}
+
+@utility badge-info {
+  @apply badge border-emerald-200/80 bg-emerald-50/70 text-emerald-800;
+}
+
+@utility badge-neutral {
+  @apply badge border-line bg-subtle text-muted;
+}
+
+@utility badge-brand {
+  @apply badge border-zinc-200 bg-zinc-100 text-ink;
+}
+
+@utility table-shell {
+  @apply overflow-hidden rounded-2xl border border-line bg-surface shadow-card;
+}
+
+@utility th-cell {
+  @apply px-4 py-3 text-left text-[11.5px] font-semibold uppercase tracking-[0.04em] whitespace-nowrap text-muted;
+}
+
+@utility td-cell {
+  @apply px-4 py-3.5 align-middle text-[13.5px] text-ink;
+}
+
+@utility tab-btn {
+  @apply inline-flex min-h-9 items-center gap-2 rounded-lg px-3.5 text-[13px] font-medium text-muted transition-colors hover:text-ink;
+}
+
+@utility tab-btn-active {
+  @apply bg-ink text-white shadow-xs hover:text-white;
+}
+
+@utility nav-item {
+  @apply flex items-center gap-2.5 rounded-xl px-3 py-2.5 text-[13.5px] font-medium text-muted transition-colors hover:bg-subtle hover:text-ink;
+}
+
+@utility nav-item-active {
+  @apply bg-ink text-white hover:bg-ink hover:text-white;
+}
+
+@utility icon-tile {
+  @apply inline-grid h-10 w-10 shrink-0 place-items-center rounded-xl border border-line bg-subtle text-ink;
+}
+
+/* Responsive table → stacked cards (mobile < 768px) */
+@media (max-width: 767px) {
+  .table-stack {
+    display: block;
+    width: 100%;
+  }
+
+  .table-stack thead {
+    display: none;
+  }
+
+  .table-stack tbody,
+  .table-stack tr,
+  .table-stack td,
+  .table-stack th {
+    display: block;
+    width: 100%;
+  }
+
+  .table-stack tr {
+    border-bottom: 1px solid var(--border-default);
+    padding: 0.9rem 1rem;
+  }
+
+  .table-stack tr:last-child {
+    border-bottom: 0;
+  }
+
+  .table-stack td {
+    border: 0;
+    padding: 0.3rem 0;
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 1rem;
+    text-align: right;
+  }
+
+  .table-stack td::before {
+    content: attr(data-label);
+    flex: 0 0 42%;
+    text-align: left;
+    font-size: 11px;
+    font-weight: 500;
+    line-height: 1.5;
+    color: var(--text-muted);
+    text-transform: uppercase;
+    letter-spacing: 0.03em;
+  }
+
+  .table-stack td[data-label=""]::before,
+  .table-stack td.table-stack-plain::before {
+    display: none;
+  }
+
+  .table-stack td.table-stack-plain {
+    display: block;
+    text-align: left;
+  }
+
+  .table-stack td > * {
+    min-width: 0;
+  }
+}
+
+pre,
+code {
+  font-family: var(--font-sans);
+  font-variant-numeric: tabular-nums;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  html {
+    scroll-behavior: auto;
+  }
+
+  .enter-up,
+  .enter-up-delay,
+  .animate-modal,
+  .animate-fade,
+  .skeleton {
+    animation: none;
+  }
 }

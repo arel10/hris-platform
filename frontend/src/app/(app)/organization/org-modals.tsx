@@ -3,6 +3,8 @@
 import { useEffect, useState } from "react";
 import { Modal } from "@/components/modal";
 import { FormError } from "@/components/auth-shell";
+import { OsmLocationPicker } from "@/components/osm-location-picker";
+import { IconBriefcase, IconBuilding, IconMapPin } from "@/components/icons";
 import type { Department, OfficeLocation, Position } from "@/lib/types";
 
 const TIMEZONES = ["Asia/Jakarta", "Asia/Makassar", "Asia/Jayapura", "UTC"];
@@ -103,9 +105,21 @@ export function OrgModals({
         open={modal.type === "dept"}
         title={modal.type === "dept" && modal.item ? "Ubah departemen" : "Tambah departemen"}
         description="Kode bersifat permanen setelah dibuat. Pilih departemen induk bila termasuk sub-divisi."
+        icon={<IconBuilding size={17} />}
         onClose={onClose}
+        footer={
+          <>
+            <button type="button" className="btn-secondary" onClick={onClose}>
+              Batal
+            </button>
+            <button type="submit" form="dept-form" className="btn-primary" disabled={busy}>
+              {busy ? "Menyimpan…" : "Simpan departemen"}
+            </button>
+          </>
+        }
       >
         <form
+          id="dept-form"
           className="space-y-4"
           onSubmit={(e) => {
             e.preventDefault();
@@ -118,28 +132,31 @@ export function OrgModals({
             });
           }}
         >
-          <div>
-            <label className="label" htmlFor="dept-code">Kode</label>
-            <input
-              id="dept-code"
-              className="input font-mono uppercase"
-              required
-              disabled={modal.type === "dept" && !!modal.item}
-              placeholder="ENG"
-              value={dept.code}
-              onChange={(e) => setDept({ ...dept, code: e.target.value.toUpperCase() })}
-            />
-          </div>
-          <div>
-            <label className="label" htmlFor="dept-name">Nama departemen</label>
-            <input
-              id="dept-name"
-              className="input"
-              required
-              placeholder="Engineering"
-              value={dept.name}
-              onChange={(e) => setDept({ ...dept, name: e.target.value })}
-            />
+          <div className="grid gap-4 sm:grid-cols-2">
+            <div>
+              <label className="label" htmlFor="dept-code">Kode *</label>
+              <input
+                id="dept-code"
+                className="input font-mono uppercase"
+                required
+                disabled={modal.type === "dept" && !!modal.item}
+                placeholder="ENG"
+                value={dept.code}
+                onChange={(e) => setDept({ ...dept, code: e.target.value.toUpperCase() })}
+              />
+              {modal.type === "dept" && !!modal.item && <p className="field-hint">Kode tidak dapat diubah.</p>}
+            </div>
+            <div>
+              <label className="label" htmlFor="dept-name">Nama departemen *</label>
+              <input
+                id="dept-name"
+                className="input"
+                required
+                placeholder="Engineering"
+                value={dept.name}
+                onChange={(e) => setDept({ ...dept, name: e.target.value })}
+              />
+            </div>
           </div>
           <div>
             <label className="label" htmlFor="dept-parent">Departemen induk (opsional)</label>
@@ -165,20 +182,12 @@ export function OrgModals({
                 type="checkbox"
                 checked={dept.is_active}
                 onChange={(e) => setDept({ ...dept, is_active: e.target.checked })}
-                className="h-4 w-4 accent-ink"
+                className="h-4 w-4 accent-brand"
               />
               <span>Departemen aktif</span>
             </label>
           )}
           <FormError message={error} />
-          <div className="flex justify-end gap-2 pt-2">
-            <button type="button" className="btn-secondary" onClick={onClose}>
-              Batal
-            </button>
-            <button className="btn-primary" disabled={busy}>
-              {busy ? "Menyimpan…" : "Simpan"}
-            </button>
-          </div>
         </form>
       </Modal>
 
@@ -186,9 +195,21 @@ export function OrgModals({
         open={modal.type === "pos"}
         title={modal.type === "pos" && modal.item ? "Ubah jabatan" : "Tambah jabatan"}
         description="Gunakan kode singkat konsisten untuk memudahkan impor massal Excel."
+        icon={<IconBriefcase size={17} />}
         onClose={onClose}
+        footer={
+          <>
+            <button type="button" className="btn-secondary" onClick={onClose}>
+              Batal
+            </button>
+            <button type="submit" form="pos-form" className="btn-primary" disabled={busy}>
+              {busy ? "Menyimpan…" : "Simpan jabatan"}
+            </button>
+          </>
+        }
       >
         <form
+          id="pos-form"
           className="space-y-4"
           onSubmit={(e) => {
             e.preventDefault();
@@ -201,20 +222,33 @@ export function OrgModals({
             });
           }}
         >
-          <div>
-            <label className="label" htmlFor="pos-code">Kode</label>
-            <input
-              id="pos-code"
-              className="input font-mono uppercase"
-              required
-              disabled={modal.type === "pos" && !!modal.item}
-              placeholder="SWE"
-              value={pos.code}
-              onChange={(e) => setPos({ ...pos, code: e.target.value.toUpperCase() })}
-            />
+          <div className="grid gap-4 sm:grid-cols-2">
+            <div>
+              <label className="label" htmlFor="pos-code">Kode *</label>
+              <input
+                id="pos-code"
+                className="input font-mono uppercase"
+                required
+                disabled={modal.type === "pos" && !!modal.item}
+                placeholder="SWE"
+                value={pos.code}
+                onChange={(e) => setPos({ ...pos, code: e.target.value.toUpperCase() })}
+              />
+              {modal.type === "pos" && !!modal.item && <p className="field-hint">Kode tidak dapat diubah.</p>}
+            </div>
+            <div>
+              <label className="label" htmlFor="pos-grade">Grade / level (opsional)</label>
+              <input
+                id="pos-grade"
+                className="input font-mono"
+                placeholder="IC3 / M1"
+                value={pos.grade_level}
+                onChange={(e) => setPos({ ...pos, grade_level: e.target.value })}
+              />
+            </div>
           </div>
           <div>
-            <label className="label" htmlFor="pos-title">Nama jabatan</label>
+            <label className="label" htmlFor="pos-title">Nama jabatan *</label>
             <input
               id="pos-title"
               className="input"
@@ -224,47 +258,41 @@ export function OrgModals({
               onChange={(e) => setPos({ ...pos, title: e.target.value })}
             />
           </div>
-          <div>
-            <label className="label" htmlFor="pos-grade">Grade / Level (opsional)</label>
-            <input
-              id="pos-grade"
-              className="input font-mono"
-              placeholder="IC3 / M1"
-              value={pos.grade_level}
-              onChange={(e) => setPos({ ...pos, grade_level: e.target.value })}
-            />
-          </div>
           {modal.type === "pos" && modal.item && (
             <label className="flex items-center gap-2.5 text-sm text-ink">
               <input
                 type="checkbox"
                 checked={pos.is_active}
                 onChange={(e) => setPos({ ...pos, is_active: e.target.checked })}
-                className="h-4 w-4 accent-ink"
+                className="h-4 w-4 accent-brand"
               />
               <span>Jabatan aktif</span>
             </label>
           )}
           <FormError message={error} />
-          <div className="flex justify-end gap-2 pt-2">
-            <button type="button" className="btn-secondary" onClick={onClose}>
-              Batal
-            </button>
-            <button className="btn-primary" disabled={busy}>
-              {busy ? "Menyimpan…" : "Simpan"}
-            </button>
-          </div>
         </form>
       </Modal>
 
       <Modal
         open={modal.type === "office"}
-        wide
+        size="xl"
         title={modal.type === "office" && modal.item ? "Ubah lokasi kantor" : "Tambah lokasi kantor"}
-        description="Koordinat dan radius geofence (10–5000 m) digunakan untuk validasi absensi GPS."
+        description="Pilih titik kantor langsung di OpenStreetMap atau masukkan koordinat manual untuk validasi geofence (10–5000 m)."
+        icon={<IconMapPin size={17} />}
         onClose={onClose}
+        footer={
+          <>
+            <button type="button" className="btn-secondary" onClick={onClose}>
+              Batal
+            </button>
+            <button type="submit" form="office-form" className="btn-primary" disabled={busy}>
+              {busy ? "Menyimpan…" : "Simpan lokasi"}
+            </button>
+          </>
+        }
       >
         <form
+          id="office-form"
           className="space-y-4"
           onSubmit={(e) => {
             e.preventDefault();
@@ -283,7 +311,7 @@ export function OrgModals({
         >
           <div className="grid gap-4 sm:grid-cols-2">
             <div>
-              <label className="label" htmlFor="off-code">Kode</label>
+              <label className="label" htmlFor="off-code">Kode *</label>
               <input
                 id="off-code"
                 className="input font-mono uppercase"
@@ -293,9 +321,10 @@ export function OrgModals({
                 value={office.code}
                 onChange={(e) => setOffice({ ...office, code: e.target.value.toUpperCase() })}
               />
+              {modal.type === "office" && !!modal.item && <p className="field-hint">Kode tidak dapat diubah.</p>}
             </div>
             <div>
-              <label className="label" htmlFor="off-name">Nama lokasi</label>
+              <label className="label" htmlFor="off-name">Nama lokasi *</label>
               <input
                 id="off-name"
                 className="input"
@@ -316,9 +345,24 @@ export function OrgModals({
               onChange={(e) => setOffice({ ...office, address: e.target.value })}
             />
           </div>
+          {modal.type === "office" && (
+            <OsmLocationPicker
+              latitude={office.latitude}
+              longitude={office.longitude}
+              radiusMeters={Number(office.geofence_radius_meters) || 100}
+              onChange={({ latitude, longitude, address }) =>
+                setOffice((prev) => ({
+                  ...prev,
+                  latitude,
+                  longitude,
+                  address: address ? address : prev.address,
+                }))
+              }
+            />
+          )}
           <div className="grid gap-4 sm:grid-cols-2">
             <div>
-              <label className="label" htmlFor="off-lat">Latitude (-90 s.d. 90)</label>
+              <label className="label" htmlFor="off-lat">Latitude (-90 s.d. 90) *</label>
               <input
                 id="off-lat"
                 type="number"
@@ -332,7 +376,7 @@ export function OrgModals({
               />
             </div>
             <div>
-              <label className="label" htmlFor="off-lng">Longitude (-180 s.d. 180)</label>
+              <label className="label" htmlFor="off-lng">Longitude (-180 s.d. 180) *</label>
               <input
                 id="off-lng"
                 type="number"
@@ -348,7 +392,7 @@ export function OrgModals({
           </div>
           <div className="grid gap-4 sm:grid-cols-2">
             <div>
-              <label className="label" htmlFor="off-rad">Radius geofence (meter)</label>
+              <label className="label" htmlFor="off-rad">Radius geofence (meter) *</label>
               <input
                 id="off-rad"
                 type="number"
@@ -382,20 +426,12 @@ export function OrgModals({
                 type="checkbox"
                 checked={office.is_active}
                 onChange={(e) => setOffice({ ...office, is_active: e.target.checked })}
-                className="h-4 w-4 accent-ink"
+                className="h-4 w-4 accent-brand"
               />
               <span>Lokasi kantor aktif</span>
             </label>
           )}
           <FormError message={error} />
-          <div className="flex justify-end gap-2 pt-2">
-            <button type="button" className="btn-secondary" onClick={onClose}>
-              Batal
-            </button>
-            <button className="btn-primary" disabled={busy}>
-              {busy ? "Menyimpan…" : "Simpan"}
-            </button>
-          </div>
         </form>
       </Modal>
     </>

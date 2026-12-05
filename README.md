@@ -171,10 +171,11 @@ cp .env.example .env                                    # ganti rahasia untuk en
 docker compose -f deploy/docker-compose.yml --env-file .env up -d
 
 cd backend && go run ./cmd/api                          # migrasi + seed + Super Admin awal otomatis
+cd backend && go run ./cmd/seed                         # (opsional) isi data demo departemen, jabatan, kantor, user & karyawan
 cd frontend && npm install && npm run dev               # http://localhost:3000
 ```
 
-- **Login pertama:** gunakan `BOOTSTRAP_ADMIN_EMAIL` / `BOOTSTRAP_ADMIN_PASSWORD` dari `.env` (otomatis diarahkan ke `/setup-2fa`).
+- **Login pertama:** gunakan `BOOTSTRAP_ADMIN_EMAIL` / `BOOTSTRAP_ADMIN_PASSWORD` dari `.env` (otomatis diarahkan ke `/setup-2fa`), atau jalankan `go run ./cmd/seed` lalu login dengan salah satu akun demo (`admin@ranah.id`, `direktur@ranah.id`, `hr@ranah.id`, `finance@ranah.id`, `manager@ranah.id`, `budi@ranah.id`, `siti@ranah.id`) dengan password default **`Password_123`**.
 - **Mailpit UI:** <http://localhost:8025> (untuk melihat email aktivasi).
 - **MinIO Console:** <http://localhost:9001>.
 

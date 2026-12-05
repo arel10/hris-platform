@@ -4,6 +4,15 @@ import { useCallback, useEffect, useState } from "react";
 import { api, apiForm, ApiError } from "@/lib/api";
 import { FormError } from "@/components/auth-shell";
 import { Modal } from "@/components/modal";
+import {
+  Alert,
+  EmptyState,
+  SectionHeading,
+  StatusBadge,
+  TableSkeleton,
+  type Tone,
+} from "@/components/ui";
+import { IconDownload, IconFileText, IconTrash, IconUpload } from "@/components/icons";
 import { DOC_TYPE_LABEL, formatBytes, type EmployeeDocument } from "@/lib/types";
 
 interface Props {
@@ -11,15 +20,15 @@ interface Props {
   canManage: boolean;
 }
 
-function expiryBadge(expiresAt: string | null): { label: string; cls: string } | null {
+function expiryBadge(expiresAt: string | null): { label: string; tone: Tone } | null {
   if (!expiresAt) return null;
   const today = new Date();
   today.setHours(0, 0, 0, 0);
   const exp = new Date(expiresAt + "T00:00:00");
   const diffDays = Math.ceil((exp.getTime() - today.getTime()) / (1000 * 60 * 60 * 24));
-  if (diffDays < 0) return { label: `Kedaluwarsa (${expiresAt})`, cls: "bg-red-100 text-red-700" };
-  if (diffDays <= 30) return { label: `Segera habis (${diffDays} hari)`, cls: "bg-amber-100 text-amber-800" };
-  return { label: `Berlaku s.d. ${expiresAt}`, cls: "bg-zinc-100 text-zinc-700" };
+  if (diffDays < 0) return { label: `Kedaluwarsa (${expiresAt})`, tone: "danger" };
+  if (diffDays <= 30) return { label: `Segera habis (${diffDays} hari)`, tone: "warning" };
+  return { label: `Berlaku s.d. ${expiresAt}`, tone: "neutral" };
 }
 
 export function DocumentsTab({ employeeId, canManage }: Props) {
@@ -116,84 +125,116 @@ export function DocumentsTab({ employeeId, canManage }: Props) {
   return (
     <div className="space-y-4">
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <div>
-          <h2 className="text-base font-medium text-ink">Dokumen Privat</h2>
-          <p className="text-xs text-muted">
-            Disimpan pada private object storage; unduhan memakai Pre-signed URL 3 menit dan tercatat di Audit Log.
-          </p>
-        </div>
+        <SectionHeading
+          title="Dokumen privat"
+          description="Disimpan pada private object storage; unduhan memakai pre-signed URL 3 menit dan tercatat di Audit Log."
+        />
         {canManage && (
           <button
             type="button"
-            className="btn-primary min-h-10 px-4 text-xs"
+            className="btn-primary btn-sm"
             onClick={() => {
               setModalErr(null);
               setOpen(true);
             }}
           >
-            + Unggah Dokumen
+            <IconUpload size={15} />
+            Unggah dokumen
           </button>
         )}
       </div>
 
-      <FormError message={error} />
+      <Alert tone="info" title="Keamanan dokumen">
+        File diverifikasi melalui magic bytes. Tautan unduh berlaku singkat dan setiap akses tercatat pada Audit Log.
+      </Alert>
 
-      <div className="card overflow-hidden">
+      {error && (
+        <Alert tone="danger" title="Terjadi kesalahan" onClose={() => setError(null)}>
+          {error}
+        </Alert>
+      )}
+
+      <section className="table-shell">
+        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-line px-4 py-3">
+          <div className="flex items-center gap-2">
+            <span className="text-[13px] font-medium text-ink">Berkas tersimpan</span>
+            <span className="badge-neutral">{docs.length} dokumen</span>
+          </div>
+        </div>
+
         <div className="overflow-x-auto">
-          <table className="w-full text-left text-sm">
-            <thead className="border-b border-zinc-200 bg-[#fafaf9] font-mono text-[12px] text-muted">
+          <table className="table-stack w-full min-w-[720px] text-left max-md:min-w-0">
+            <thead className="border-b border-line bg-subtle">
               <tr>
-                <th className="px-5 py-3.5 font-medium">Jenis</th>
-                <th className="px-4 py-3.5 font-medium">Nama File</th>
-                <th className="px-4 py-3.5 font-medium">Ukuran</th>
-                <th className="px-4 py-3.5 font-medium">Masa Berlaku</th>
-                <th className="px-5 py-3.5 text-right font-medium">Aksi</th>
+                <th className="th-cell">Jenis</th>
+                <th className="th-cell">Nama file</th>
+                <th className="th-cell">Ukuran</th>
+                <th className="th-cell">Masa berlaku</th>
+                <th className="th-cell text-right">Aksi</th>
               </tr>
             </thead>
-            <tbody className="divide-y divide-zinc-100">
+            <tbody className="divide-y divide-line/80">
               {loading && docs.length === 0 ? (
-                <tr>
-                  <td colSpan={5} className="px-5 py-4">
-                    <div className="h-6 animate-pulse rounded bg-surface" />
-                  </td>
-                </tr>
+                <TableSkeleton cols={5} rows={3} />
               ) : docs.length === 0 ? (
                 <tr>
-                  <td colSpan={5} className="px-5 py-10 text-center text-sm text-muted">
-                    Belum ada dokumen tersimpan.
+                  <td colSpan={5} className="table-stack-plain">
+                    <EmptyState
+                      icon={<IconFileText size={22} />}
+                      title="Belum ada dokumen tersimpan"
+                      description={
+                        canManage
+                          ? "Unggah KTP, NPWP, kontrak kerja, atau berkas lain untuk kelengkapan data karyawan."
+                          : "Dokumen belum diunggah oleh tim HR."
+                      }
+                      action={
+                        canManage ? (
+                          <button type="button" className="btn-secondary btn-sm" onClick={() => setOpen(true)}>
+                            <IconUpload size={15} />
+                            Unggah dokumen
+                          </button>
+                        ) : undefined
+                      }
+                    />
                   </td>
                 </tr>
               ) : (
                 docs.map((doc) => {
                   const badge = expiryBadge(doc.expires_at);
                   return (
-                    <tr key={doc.id} className="transition-colors hover:bg-[#fafaf9]">
-                      <td className="px-5 py-3.5">
-                        <span className="badge bg-surface font-mono text-xs text-ink">
+                    <tr key={doc.id} className="transition-colors hover:bg-subtle/50">
+                      <td className="td-cell" data-label="Jenis">
+                        <span className="badge-neutral font-mono text-[11px]">
                           {DOC_TYPE_LABEL[doc.document_type] ?? doc.document_type}
                         </span>
                       </td>
-                      <td className="px-4 py-3.5 font-medium text-ink">{doc.file_name}</td>
-                      <td className="px-4 py-3.5 font-mono text-xs text-muted">{formatBytes(doc.file_size_bytes)}</td>
-                      <td className="px-4 py-3.5">
-                        {badge ? <span className={`badge ${badge.cls}`}>{badge.label}</span> : <span className="text-muted">—</span>}
+                      <td className="td-cell font-medium text-ink" data-label="Nama file">
+                        {doc.file_name}
                       </td>
-                      <td className="px-5 py-3.5 text-right">
+                      <td className="td-cell font-mono text-xs text-muted" data-label="Ukuran">
+                        {formatBytes(doc.file_size_bytes)}
+                      </td>
+                      <td className="td-cell" data-label="Masa berlaku">
+                        {badge ? <StatusBadge tone={badge.tone}>{badge.label}</StatusBadge> : <span className="text-muted">—</span>}
+                      </td>
+                      <td className="td-cell text-right" data-label="Aksi">
                         <div className="inline-flex items-center gap-3">
                           <button
                             type="button"
                             disabled={downloadingId === doc.id}
                             onClick={() => download(doc.id)}
-                            className="text-sm font-medium text-ink underline-offset-4 hover:underline disabled:opacity-50"
+                            className="inline-flex items-center gap-1 text-xs font-medium text-brand hover:underline underline-offset-4 disabled:opacity-50"
                           >
+                            <IconDownload size={14} />
                             {downloadingId === doc.id ? "Menyiapkan…" : "Unduh"}
                           </button>
                           {canManage && (
                             <button
                               type="button"
                               onClick={() => setDeleteTarget(doc)}
-                              className="text-sm font-medium text-red-600 underline-offset-4 hover:underline"
+                              className="inline-flex items-center gap-1 text-xs font-medium text-red-600 hover:underline underline-offset-4"
                             >
+                              <IconTrash size={14} />
                               Hapus
                             </button>
                           )}
@@ -206,15 +247,26 @@ export function DocumentsTab({ employeeId, canManage }: Props) {
             </tbody>
           </table>
         </div>
-      </div>
+      </section>
 
       <Modal
         open={open}
-        title="Unggah Dokumen Privat"
+        title="Unggah dokumen privat"
         description="Format didukung: PDF, JPG, atau PNG (maksimal 5 MB, diverifikasi melalui magic bytes)."
+        icon={<IconUpload size={17} />}
         onClose={() => setOpen(false)}
+        footer={
+          <>
+            <button type="button" className="btn-secondary" onClick={() => setOpen(false)}>
+              Batal
+            </button>
+            <button type="submit" form="document-upload-form" className="btn-primary" disabled={busy}>
+              {busy ? "Mengunggah…" : "Unggah"}
+            </button>
+          </>
+        }
       >
-        <form onSubmit={upload} className="space-y-4">
+        <form id="document-upload-form" onSubmit={upload} className="space-y-4">
           <div>
             <label className="label" htmlFor="doc-type">Jenis dokumen *</label>
             <select id="doc-type" className="input" value={docType} onChange={(e) => setDocType(e.target.value)}>
@@ -233,40 +285,40 @@ export function DocumentsTab({ employeeId, canManage }: Props) {
               id="doc-file"
               type="file"
               accept=".pdf,.jpg,.jpeg,.png,application/pdf,image/jpeg,image/png"
-              className="block w-full rounded-lg border border-zinc-300 bg-white px-3 py-2 text-sm text-ink file:mr-3 file:rounded-md file:border-0 file:bg-ink file:px-3 file:py-1.5 file:text-xs file:font-medium file:text-white"
+              className="block w-full cursor-pointer rounded-md border border-line bg-white px-3 py-2 text-sm text-ink file:mr-3 file:rounded-md file:border-0 file:bg-brand file:px-3 file:py-1.5 file:text-xs file:font-medium file:text-white hover:file:bg-brand-hover"
               onChange={(e) => setFile(e.target.files?.[0] ?? null)}
             />
+            {file && <p className="field-hint">Dipilih: {file.name} ({formatBytes(file.size)})</p>}
           </div>
           <FormError message={modalErr} />
-          <div className="flex justify-end gap-2 pt-2">
-            <button type="button" className="btn-secondary" onClick={() => setOpen(false)}>
-              Batal
-            </button>
-            <button className="btn-primary" disabled={busy}>
-              {busy ? "Mengunggah…" : "Unggah"}
-            </button>
-          </div>
         </form>
       </Modal>
 
       <Modal
         open={deleteTarget !== null}
+        size="sm"
         title="Hapus dokumen?"
         description="Dokumen akan diarsipkan (soft-delete) dan tidak lagi muncul di daftar maupun dapat diunduh. Aksi ini tercatat di Audit Log."
+        icon={<IconTrash size={17} />}
         onClose={() => setDeleteTarget(null)}
+        footer={
+          <>
+            <button type="button" className="btn-secondary" onClick={() => setDeleteTarget(null)}>
+              Batal
+            </button>
+            <button type="button" className="btn-danger" disabled={deleting} onClick={confirmDelete}>
+              {deleting ? "Menghapus…" : "Ya, hapus"}
+            </button>
+          </>
+        }
       >
-        <p className="rounded-lg border border-zinc-200 bg-surface px-3.5 py-2.5 text-sm text-ink">
-          <strong>{deleteTarget ? (DOC_TYPE_LABEL[deleteTarget.document_type] ?? deleteTarget.document_type) : ""}</strong>{" "}
-          · {deleteTarget?.file_name}
+        <p className="rounded-lg border border-line bg-subtle px-3.5 py-3 text-sm text-ink">
+          <strong>
+            {deleteTarget ? (DOC_TYPE_LABEL[deleteTarget.document_type] ?? deleteTarget.document_type) : ""}
+          </strong>
+          <span className="mx-1.5 text-faint">·</span>
+          {deleteTarget?.file_name}
         </p>
-        <div className="mt-5 flex justify-end gap-2">
-          <button type="button" className="btn-secondary" onClick={() => setDeleteTarget(null)}>
-            Batal
-          </button>
-          <button type="button" className="btn-danger" disabled={deleting} onClick={confirmDelete}>
-            {deleting ? "Menghapus…" : "Ya, Hapus"}
-          </button>
-        </div>
       </Modal>
     </div>
   );
