@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"math"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/google/uuid"
@@ -20,6 +21,13 @@ import (
 	"hris/internal/rbac"
 	"hris/internal/storage"
 )
+
+const staleCalculationTTL = 3 * time.Minute
+
+// RecoverStaleCalculations memulihkan periode yang terjebak pada CALCULATING akibat crash/restart server sebelumnya.
+func (s *Service) RecoverStaleCalculations(ctx context.Context) (int64, error) {
+	return s.repo.RecoverStaleCalculatingPeriods(ctx, s.now().Add(-staleCalculationTTL))
+}
 
 func (s *Service) ListPeriods(ctx context.Context, year int) ([]domain.PayrollPeriod, error) {
 	return s.repo.ListPeriods(ctx, year)
@@ -80,6 +88,7 @@ func (s *Service) CreatePeriod(ctx context.Context, actor uuid.UUID, in domain.C
 
 // StartCalculatePeriod memicu kalkulasi batch payroll di background worker dan langsung mengembalikan 202 Accepted.
 func (s *Service) StartCalculatePeriod(ctx context.Context, actor, periodID uuid.UUID) (*domain.PayrollPeriod, error) {
+	staleBefore := s.now().Add(-staleCalculationTTL)
 	var period *domain.PayrollPeriod
 	err := s.repo.WithTx(ctx, func(tx domain.Repository) error {
 		p, err := tx.GetPeriodByIDForUpdate(ctx, periodID)
@@ -90,11 +99,13 @@ func (s *Service) StartCalculatePeriod(ctx context.Context, actor, periodID uuid
 		case domain.PeriodLocked:
 			return domain.ErrPeriodLocked
 		case domain.PeriodCalculating:
-			return domain.ErrPeriodCalculating
+			if !p.UpdatedAt.Before(staleBefore) {
+				return domain.ErrPeriodCalculating
+			}
 		case domain.PeriodApproved:
 			return httpx.NewError(409, "INVALID_TRANSITION", "Periode sudah disetujui Director dan tidak dapat dihitung ulang")
 		}
-		if err := tx.SetPeriodCalculating(ctx, periodID); err != nil {
+		if err := tx.SetPeriodCalculating(ctx, periodID, staleBefore); err != nil {
 			return mapErr(err, "")
 		}
 		p.Status = domain.PeriodCalculating
@@ -115,6 +126,11 @@ func (s *Service) StartCalculatePeriod(ctx context.Context, actor, periodID uuid
 		jobCtx, cancel := context.WithTimeout(s.bgCtx, 2*time.Minute)
 		defer cancel()
 		if _, err := s.executeCalculation(jobCtx, actor, periodID); err != nil {
+			// Jangan reset status ke DRAFT jika worker lain sedang memegang advisory lock!
+			if errors.Is(err, domain.ErrPeriodCalculating) {
+				slog.Warn("kalkulasi payroll dilewati karena worker lain masih berjalan", "period_id", periodID)
+				return
+			}
 			slog.Error("kalkulasi batch payroll gagal", "period_id", periodID, "err", err)
 			_ = s.repo.SetPeriodCalculationFailed(context.Background(), periodID, err.Error())
 		}
@@ -125,24 +141,31 @@ func (s *Service) StartCalculatePeriod(ctx context.Context, actor, periodID uuid
 
 // CalculatePeriodSync menjalankan kalkulasi batch secara sinkron (digunakan oleh seeder & unit test deterministik).
 func (s *Service) CalculatePeriodSync(ctx context.Context, actor, periodID uuid.UUID) (*domain.PayrollPeriod, error) {
+	staleBefore := s.now().Add(-staleCalculationTTL)
 	if err := s.repo.WithTx(ctx, func(tx domain.Repository) error {
 		p, err := tx.GetPeriodByIDForUpdate(ctx, periodID)
 		if err != nil {
 			return err
 		}
-		if p.Status == domain.PeriodLocked {
+		switch p.Status {
+		case domain.PeriodLocked:
 			return domain.ErrPeriodLocked
-		}
-		if p.Status == domain.PeriodApproved {
+		case domain.PeriodCalculating:
+			if !p.UpdatedAt.Before(staleBefore) {
+				return domain.ErrPeriodCalculating
+			}
+		case domain.PeriodApproved:
 			return domain.ErrInvalidTransition
 		}
-		return tx.SetPeriodCalculating(ctx, periodID)
+		return tx.SetPeriodCalculating(ctx, periodID, staleBefore)
 	}); err != nil {
 		return nil, mapErr(err, "")
 	}
 	res, err := s.executeCalculation(ctx, actor, periodID)
 	if err != nil {
-		_ = s.repo.SetPeriodCalculationFailed(ctx, periodID, err.Error())
+		if !errors.Is(err, domain.ErrPeriodCalculating) {
+			_ = s.repo.SetPeriodCalculationFailed(ctx, periodID, err.Error())
+		}
 		return nil, mapErr(err, "")
 	}
 	return res, nil
@@ -197,8 +220,19 @@ func (s *Service) executeCalculation(ctx context.Context, actor, periodID uuid.U
 			return err
 		}
 
+		needPriorTax := strings.HasSuffix(p.PeriodCode, "-12")
+		if !needPriorTax {
+			for _, emp := range employees {
+				if emp.ResignDate != nil && *emp.ResignDate != "" {
+					if rd, err := time.Parse("2006-01-02", *emp.ResignDate); err == nil && !rd.Before(attStart) && !rd.After(attEnd) {
+						needPriorTax = true
+						break
+					}
+				}
+			}
+		}
 		var ytdByEmp map[uuid.UUID]domain.PriorYearTaxSummary
-		if strings.HasSuffix(p.PeriodCode, "-12") {
+		if needPriorTax {
 			if yTime, err := time.Parse("2006-01", p.PeriodCode); err == nil {
 				ytdByEmp, err = s.repo.ListPriorYearTaxSummaries(c, yTime.Year(), p.PeriodCode)
 				if err != nil {
@@ -295,6 +329,15 @@ func (s *Service) VerifyPeriod(ctx context.Context, principal *rbac.Principal, p
 		if p.TotalEmployees <= 0 {
 			return domain.ErrEmptyPeriod
 		}
+		shortfallCodes, err := tx.ListShortfallEmployeeCodes(ctx, periodID)
+		if err != nil {
+			return err
+		}
+		if len(shortfallCodes) > 0 {
+			return httpx.NewError(422, "NEGATIVE_THP_SHORTFALL",
+				fmt.Sprintf("Terdapat %d karyawan dengan total potongan melebihi pendapatan bruto (%s). Selesaikan via adjustment sebelum verifikasi.",
+					len(shortfallCodes), strings.Join(shortfallCodes, ", ")))
+		}
 		updated, err = tx.UpdatePeriodVerified(ctx, periodID, principal.UserID, notes)
 		if err != nil {
 			return mapErr(err, "")
@@ -338,7 +381,7 @@ func (s *Service) ApprovePeriod(ctx context.Context, principal *rbac.Principal, 
 		if p.Status != domain.PeriodVerified {
 			return httpx.NewError(409, "INVALID_TRANSITION", "Hanya periode berstatus Terverifikasi (VERIFIED) yang dapat disetujui atau dikembalikan")
 		}
-		if dec == "APPROVED" && p.VerifiedBy != nil && *p.VerifiedBy == principal.UserID && principal.RoleCode != "SUPER_ADMIN" {
+		if dec == "APPROVED" && p.VerifiedBy != nil && *p.VerifiedBy == principal.UserID && !principal.Can("system.manage") {
 			return domain.ErrSelfApproval
 		}
 
@@ -373,105 +416,158 @@ func (s *Service) ApprovePeriod(ctx context.Context, principal *rbac.Principal, 
 	return updated, mapErr(err, "")
 }
 
-// LockPeriod mengunci periode secara permanen (immutable), menerbitkan PDF slip gaji + SHA-256 checksum,
-// menandai adjustments terpakai, dan mengirim notifikasi email ke karyawan.
+// LockPeriod mengunci periode secara permanen (immutable), menerbitkan PDF slip gaji + SHA-256 checksum
+// secara paralel (bounded worker pool + advisory lock anti double-upload), menandai adjustments terhitung,
+// dan mengirim notifikasi email ke karyawan.
 func (s *Service) LockPeriod(ctx context.Context, principal *rbac.Principal, periodID uuid.UUID) (*domain.PayrollPeriod, error) {
-	period, err := s.repo.GetPeriodByID(ctx, periodID)
-	if err != nil {
-		return nil, mapErr(err, "")
-	}
-	if period.Status == domain.PeriodLocked {
-		return nil, mapErr(domain.ErrPeriodLocked, "")
-	}
-	if period.Status != domain.PeriodApproved {
-		return nil, httpx.NewError(409, "INVALID_TRANSITION", "Periode harus disetujui Director (APPROVED) sebelum dapat dikunci permanen")
-	}
+	var lockedPeriod *domain.PayrollPeriod
+	var records []domain.PayrollRecord
 
-	records, err := s.repo.ListAllRecordsWithItems(ctx, periodID)
-	if err != nil {
-		return nil, err
-	}
-	if len(records) == 0 {
-		return nil, mapErr(domain.ErrEmptyPeriod, "")
-	}
-	_, pendingAdjIDs, err := s.repo.ListPendingAdjustmentsForPeriod(ctx, periodID)
-	if err != nil {
-		return nil, err
-	}
-
-	publishedAt := s.now()
-	cleanYM := strings.ReplaceAll(period.PeriodCode, "-", "")
-	slips := make([]domain.Payslip, 0, len(records))
-	var uploadedKeys []string
-
-	// Render PDF slip gaji & unggah ke MinIO/S3 (bila terkonfigurasi) sebelum commit penguncian.
-	for _, rec := range records {
-		slipID, err := uuid.NewV7()
+	acquired, err := s.repo.WithAdvisoryLock(ctx, periodLockID(periodID), func(c context.Context) error {
+		period, err := s.repo.GetPeriodByID(c, periodID)
 		if err != nil {
-			return nil, err
+			return mapErr(err, "")
 		}
-		slipNo := fmt.Sprintf("PAY/%s/%s", cleanYM, rec.EmployeeSnapshot.EmployeeCode)
-		pdfData, checksum, err := renderPayslipBytes(*period, rec, slipNo, publishedAt)
+		if period.Status == domain.PeriodLocked {
+			return mapErr(domain.ErrPeriodLocked, "")
+		}
+		if period.Status != domain.PeriodApproved {
+			return httpx.NewError(409, "INVALID_TRANSITION", "Periode harus disetujui Director (APPROVED) sebelum dapat dikunci permanen")
+		}
+
+		records, err = s.repo.ListAllRecordsWithItems(c, periodID)
+		if err != nil {
+			return err
+		}
+		if len(records) == 0 {
+			return mapErr(domain.ErrEmptyPeriod, "")
+		}
+
+		publishedAt := s.now().UTC()
+		cleanYM := strings.ReplaceAll(period.PeriodCode, "-", "")
+		slips := make([]domain.Payslip, len(records))
+
+		var (
+			mu           sync.Mutex
+			uploadedKeys []string
+			firstErr     error
+		)
+		uploadCtx, cancelUploads := context.WithCancel(c)
+		defer cancelUploads()
+
+		sem := make(chan struct{}, 8)
+		var wg sync.WaitGroup
+
+		for idx, rec := range records {
+			if uploadCtx.Err() != nil {
+				break
+			}
+			sem <- struct{}{}
+			wg.Add(1)
+			go func(i int, r domain.PayrollRecord) {
+				defer wg.Done()
+				defer func() { <-sem }()
+				if uploadCtx.Err() != nil {
+					return
+				}
+				slipID, err := uuid.NewV7()
+				if err != nil {
+					mu.Lock()
+					if firstErr == nil {
+						firstErr = err
+						cancelUploads()
+					}
+					mu.Unlock()
+					return
+				}
+				slipNo := fmt.Sprintf("PAY/%s/%s", cleanYM, r.EmployeeSnapshot.EmployeeCode)
+				pdfData, checksum, err := renderPayslipBytes(*period, r, slipNo, publishedAt)
+				if err != nil {
+					mu.Lock()
+					if firstErr == nil {
+						firstErr = fmt.Errorf("render slip gaji %s: %w", r.EmployeeSnapshot.EmployeeCode, err)
+						cancelUploads()
+					}
+					mu.Unlock()
+					return
+				}
+				key := fmt.Sprintf("payslips/%s/%s.pdf", period.PeriodCode, slipID.String())
+				if err := s.store.Put(uploadCtx, key, pdfData, "application/pdf"); err != nil {
+					if errors.Is(err, storage.ErrNotConfigured) {
+						key = ""
+					} else {
+						slog.Error("gagal mengunggah PDF slip gaji ke S3", "employee_code", r.EmployeeSnapshot.EmployeeCode, "err", err)
+						mu.Lock()
+						if firstErr == nil {
+							firstErr = httpx.NewError(503, "STORAGE_UNAVAILABLE", "Gagal menyimpan file PDF slip gaji ke penyimpanan privat.")
+							cancelUploads()
+						}
+						mu.Unlock()
+						return
+					}
+				} else {
+					mu.Lock()
+					uploadedKeys = append(uploadedKeys, key)
+					mu.Unlock()
+				}
+				slips[i] = domain.Payslip{
+					ID:              slipID,
+					PayrollRecordID: r.ID,
+					PayrollPeriodID: periodID,
+					EmployeeID:      r.EmployeeID,
+					PayslipNumber:   slipNo,
+					PDFStorageKey:   key,
+					ChecksumSHA256:  checksum,
+					PublishedAt:     publishedAt,
+				}
+			}(idx, rec)
+		}
+		wg.Wait()
+
+		if firstErr != nil {
+			s.cleanupStorageKeys(uploadedKeys)
+			return firstErr
+		}
+
+		err = s.repo.WithTx(c, func(tx domain.Repository) error {
+			p, err := tx.GetPeriodByIDForUpdate(c, periodID)
+			if err != nil {
+				return err
+			}
+			if p.Status == domain.PeriodLocked {
+				return domain.ErrPeriodLocked
+			}
+			if p.Status != domain.PeriodApproved {
+				return domain.ErrInvalidTransition
+			}
+			var closedAdj int
+			lockedPeriod, closedAdj, err = tx.LockPeriodAndInsertPayslips(c, periodID, principal.UserID, p.ApprovedBy, slips)
+			if err != nil {
+				return err
+			}
+			return tx.LogAudit(c, audit.Entry{
+				ActorUserID: &principal.UserID, Action: "PAYROLL_LOCKED",
+				EntityType: "PAYROLL_PERIOD", EntityID: &periodID,
+				Severity: audit.SeverityHigh,
+				NewValues: map[string]any{
+					"period_code":        lockedPeriod.PeriodCode,
+					"payslips_published": len(slips),
+					"total_net":          lockedPeriod.TotalNet,
+					"adjustments_closed": closedAdj,
+				},
+			})
+		})
 		if err != nil {
 			s.cleanupStorageKeys(uploadedKeys)
-			return nil, fmt.Errorf("render slip gaji %s: %w", rec.EmployeeSnapshot.EmployeeCode, err)
+			return mapErr(err, "")
 		}
-		key := fmt.Sprintf("payslips/%s/%s.pdf", period.PeriodCode, slipID.String())
-		if err := s.store.Put(ctx, key, pdfData, "application/pdf"); err != nil {
-			if errors.Is(err, storage.ErrNotConfigured) {
-				// Mode dev tanpa S3: simpan key kosong agar endpoint download men-stream PDF resmi dengan checksum sama.
-				key = ""
-			} else {
-				s.cleanupStorageKeys(uploadedKeys)
-				slog.Error("gagal mengunggah PDF slip gaji ke S3", "employee_code", rec.EmployeeSnapshot.EmployeeCode, "err", err)
-				return nil, httpx.NewError(503, "STORAGE_UNAVAILABLE", "Gagal menyimpan file PDF slip gaji ke penyimpanan privat.")
-			}
-		} else {
-			uploadedKeys = append(uploadedKeys, key)
-		}
-		slips = append(slips, domain.Payslip{
-			ID:              slipID,
-			PayrollRecordID: rec.ID,
-			PayrollPeriodID: periodID,
-			EmployeeID:      rec.EmployeeID,
-			PayslipNumber:   slipNo,
-			PDFStorageKey:   key,
-			ChecksumSHA256:  checksum,
-			PublishedAt:     publishedAt,
-		})
-	}
-
-	var lockedPeriod *domain.PayrollPeriod
-	err = s.repo.WithTx(ctx, func(tx domain.Repository) error {
-		p, err := tx.GetPeriodByIDForUpdate(ctx, periodID)
-		if err != nil {
-			return err
-		}
-		if p.Status == domain.PeriodLocked {
-			return domain.ErrPeriodLocked
-		}
-		if p.Status != domain.PeriodApproved {
-			return domain.ErrInvalidTransition
-		}
-		lockedPeriod, err = tx.LockPeriodAndInsertPayslips(ctx, periodID, principal.UserID, slips, pendingAdjIDs)
-		if err != nil {
-			return err
-		}
-		return tx.LogAudit(ctx, audit.Entry{
-			ActorUserID: &principal.UserID, Action: "PAYROLL_LOCKED",
-			EntityType: "PAYROLL_PERIOD", EntityID: &periodID,
-			Severity: audit.SeverityHigh,
-			NewValues: map[string]any{
-				"period_code":        lockedPeriod.PeriodCode,
-				"payslips_published": len(slips),
-				"total_net":          lockedPeriod.TotalNet,
-				"adjustments_closed": len(pendingAdjIDs),
-			},
-		})
+		return nil
 	})
 	if err != nil {
-		s.cleanupStorageKeys(uploadedKeys)
 		return nil, mapErr(err, "")
+	}
+	if !acquired {
+		return nil, httpx.NewError(409, "PERIOD_BUSY", "Proses penguncian atau kalkulasi untuk periode ini sedang berlangsung")
 	}
 
 	// Notifikasi email best-effort ke karyawan bahwa slip gaji telah terbit.

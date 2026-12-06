@@ -22,6 +22,7 @@ import {
   formatIDR,
   type PayrollPeriod,
 } from "@/lib/payroll-types";
+import { formatDateID, historicalYears } from "@/lib/date";
 
 function defaultPeriodCode(): string {
   const now = new Date();
@@ -30,10 +31,12 @@ function defaultPeriodCode(): string {
 
 export function PayrollPeriodsClient({ canManage }: { canManage: boolean }) {
   const curYear = new Date().getFullYear();
+  const years = historicalYears();
   const [year, setYear] = useState<number>(curYear);
   const [periods, setPeriods] = useState<PayrollPeriod[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [info, setInfo] = useState<string | null>(null);
 
   const [createOpen, setCreateOpen] = useState(false);
   const [form, setForm] = useState({
@@ -74,8 +77,10 @@ export function PayrollPeriodsClient({ canManage }: { canManage: boolean }) {
     e.preventDefault();
     setBusy(true);
     setFormErr(null);
+    setInfo(null);
     try {
-      await api("/payroll/periods", { method: "POST", body: form });
+      const res = await api<PayrollPeriod>("/payroll/periods", { method: "POST", body: form });
+      const created = res.data;
       setCreateOpen(false);
       setForm({
         period_code: defaultPeriodCode(),
@@ -85,7 +90,13 @@ export function PayrollPeriodsClient({ canManage }: { canManage: boolean }) {
         payment_date: "",
         notes: "",
       });
-      await load();
+      setInfo(`Periode payroll ${created.name} (${created.period_code}) berhasil dibuat.`);
+      const createdYear = Number(created.period_code.slice(0, 4));
+      if (Number.isFinite(createdYear) && createdYear !== year) {
+        setYear(createdYear);
+      } else {
+        await load();
+      }
     } catch (err) {
       setFormErr(err instanceof ApiError ? (err.details[0]?.issue ?? err.message) : "Gagal membuat periode.");
     } finally {
@@ -126,6 +137,11 @@ export function PayrollPeriodsClient({ canManage }: { canManage: boolean }) {
         }
       />
 
+      {info && (
+        <Alert tone="success" onClose={() => setInfo(null)}>
+          {info}
+        </Alert>
+      )}
       {error && (
         <Alert tone="danger" title="Gagal memuat data" onClose={() => setError(null)}>
           {error}
@@ -137,7 +153,7 @@ export function PayrollPeriodsClient({ canManage }: { canManage: boolean }) {
         <StatCard
           label="Periode Terbaru"
           value={latest ? latest.name : "—"}
-          hint={latest ? `Status: ${PERIOD_STATUS_LABEL[latest.status]} · Bayar ${latest.payment_date}` : "Belum ada periode"}
+          hint={latest ? `Status: ${PERIOD_STATUS_LABEL[latest.status]} · Bayar ${formatDateID(latest.payment_date)}` : "Belum ada periode"}
           icon={<IconCalendar size={17} />}
           tone={latest?.status === "LOCKED" ? "success" : "brand"}
         />
@@ -169,7 +185,7 @@ export function PayrollPeriodsClient({ canManage }: { canManage: boolean }) {
             value={year}
             onChange={(e) => setYear(Number(e.target.value))}
           >
-            {[curYear - 1, curYear, curYear + 1].map((y) => (
+            {years.map((y) => (
               <option key={y} value={y}>
                 {y}
               </option>
@@ -207,7 +223,14 @@ export function PayrollPeriodsClient({ canManage }: { canManage: boolean }) {
                       description="Buat periode baru untuk menarik rekap absensi, lembur PP 35/2021, potongan BPJS & PPh 21."
                       action={
                         canManage ? (
-                          <button type="button" className="btn-primary btn-sm" onClick={() => setCreateOpen(true)}>
+                          <button
+                            type="button"
+                            className="btn-primary btn-sm"
+                            onClick={() => {
+                              setFormErr(null);
+                              setCreateOpen(true);
+                            }}
+                          >
                             <IconPlus size={15} />
                             Buat Periode Payroll
                           </button>
@@ -225,11 +248,11 @@ export function PayrollPeriodsClient({ canManage }: { canManage: boolean }) {
                       </Link>
                       <p className="font-mono text-[11px] text-muted">{p.period_code}</p>
                     </td>
-                    <td className="td-cell font-mono text-xs text-muted" data-label="Cut-Off">
-                      {p.attendance_start_date} → {p.attendance_end_date}
+                    <td className="td-cell text-xs text-muted" data-label="Cut-Off">
+                      {formatDateID(p.attendance_start_date)} → {formatDateID(p.attendance_end_date)}
                     </td>
-                    <td className="td-cell font-mono text-xs text-ink" data-label="Tgl Bayar">
-                      {p.payment_date}
+                    <td className="td-cell text-xs text-ink" data-label="Tgl Bayar">
+                      {formatDateID(p.payment_date)}
                     </td>
                     <td className="td-cell text-right font-mono text-xs tabular-nums" data-label="Karyawan">
                       <span className="inline-flex items-center gap-1">
@@ -244,7 +267,8 @@ export function PayrollPeriodsClient({ canManage }: { canManage: boolean }) {
                       {formatIDR(p.total_net)}
                     </td>
                     <td className="td-cell" data-label="Status">
-                      <StatusBadge tone={PERIOD_STATUS_TONE[p.status]} dot>
+                      <StatusBadge tone={PERIOD_STATUS_TONE[p.status]} dot={p.status !== "LOCKED"}>
+                        {p.status === "LOCKED" && <IconLock size={11} className="mr-1 inline-block" />}
                         {PERIOD_STATUS_LABEL[p.status]}
                       </StatusBadge>
                     </td>

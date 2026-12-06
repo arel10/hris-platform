@@ -15,6 +15,8 @@ export default async function EmployeesPage() {
         updateScope={scopeOf(me, "employee.update")}
         canReadBankTax={can(me, "employee.payroll_info.read")}
         canUpdateBankTax={scopeOf(me, "employee.payroll_info.update") === "ALL"}
+        canReadSalary={can(me, "payroll.read")}
+        canManageSalary={scopeOf(me, "payroll.manage") === "ALL"}
         canReadDocs={can(me, "employee.document.read")}
         canManageDocs={scopeOf(me, "employee.document.manage") === "ALL"}
       />

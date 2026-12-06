@@ -59,8 +59,10 @@ func (h *Handler) updateComponent(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) listSalarySummaries(w http.ResponseWriter, r *http.Request) {
+	scope := rbac.ScopeFrom(r.Context())
 	q := r.URL.Query()
-	items, err := h.svc.ListSalarySummaries(r.Context(), q.Get("q"), parseOptUUID(q.Get("department_id")))
+	includeResigned := q.Get("include_recent_resigned") == "true"
+	items, err := h.svc.ListSalarySummaries(r.Context(), scope, q.Get("q"), parseOptUUID(q.Get("department_id")), includeResigned)
 	if err != nil {
 		httpx.Fail(w, r, err)
 		return
@@ -69,12 +71,14 @@ func (h *Handler) listSalarySummaries(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) getEmployeeStructure(w http.ResponseWriter, r *http.Request) {
+	p := rbac.PrincipalFrom(r.Context())
+	scope := rbac.ScopeFrom(r.Context())
 	empID, err := httpx.PathUUID(r, "id")
 	if err != nil {
 		httpx.Fail(w, r, err)
 		return
 	}
-	res, err := h.svc.GetEmployeeStructure(r.Context(), empID)
+	res, err := h.svc.GetEmployeeStructure(r.Context(), p, scope, empID)
 	if err != nil {
 		httpx.Fail(w, r, err)
 		return
@@ -94,7 +98,7 @@ func (h *Handler) updateEmployeeStructure(w http.ResponseWriter, r *http.Request
 		httpx.Fail(w, r, err)
 		return
 	}
-	updated, err := h.svc.UpdateEmployeeStructure(r.Context(), p.UserID, empID, in)
+	updated, err := h.svc.UpdateEmployeeStructure(r.Context(), p, empID, in)
 	if err != nil {
 		httpx.Fail(w, r, err)
 		return

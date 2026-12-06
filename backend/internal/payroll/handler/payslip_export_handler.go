@@ -11,12 +11,13 @@ import (
 
 func (h *Handler) listAdjustments(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
-	items, err := h.svc.ListAdjustments(r.Context(), parseOptUUID(q.Get("period_id")), q.Get("status"))
+	page := httpx.ParsePaging(r)
+	items, total, err := h.svc.ListAdjustments(r.Context(), parseOptUUID(q.Get("period_id")), q.Get("status"), page)
 	if err != nil {
 		httpx.Fail(w, r, err)
 		return
 	}
-	httpx.JSON(w, r, http.StatusOK, items)
+	httpx.JSONMeta(w, r, http.StatusOK, items, page.Meta(total))
 }
 
 func (h *Handler) createAdjustment(w http.ResponseWriter, r *http.Request) {
@@ -26,7 +27,7 @@ func (h *Handler) createAdjustment(w http.ResponseWriter, r *http.Request) {
 		httpx.Fail(w, r, err)
 		return
 	}
-	created, err := h.svc.CreateAdjustment(r.Context(), p.UserID, in)
+	created, err := h.svc.CreateAdjustment(r.Context(), p, in)
 	if err != nil {
 		httpx.Fail(w, r, err)
 		return
@@ -52,26 +53,29 @@ func (h *Handler) cancelAdjustment(w http.ResponseWriter, r *http.Request) {
 func (h *Handler) listPayslips(w http.ResponseWriter, r *http.Request) {
 	scope := rbac.ScopeFrom(r.Context())
 	q := r.URL.Query()
-	items, err := h.svc.ListPayslips(r.Context(), scope, domain.PayslipFilter{
+	page := httpx.ParsePaging(r)
+	items, total, err := h.svc.ListPayslips(r.Context(), scope, domain.PayslipFilter{
 		Year:       parseOptInt(q.Get("year")),
 		PeriodID:   parseOptUUID(q.Get("period_id")),
 		EmployeeID: parseOptUUID(q.Get("employee_id")),
-	})
+		Search:     q.Get("q"),
+	}, page)
 	if err != nil {
 		httpx.Fail(w, r, err)
 		return
 	}
-	httpx.JSON(w, r, http.StatusOK, items)
+	httpx.JSONMeta(w, r, http.StatusOK, items, page.Meta(total))
 }
 
 func (h *Handler) getPayslipDetail(w http.ResponseWriter, r *http.Request) {
+	p := rbac.PrincipalFrom(r.Context())
 	scope := rbac.ScopeFrom(r.Context())
 	id, err := httpx.PathUUID(r, "id")
 	if err != nil {
 		httpx.Fail(w, r, err)
 		return
 	}
-	slip, err := h.svc.GetPayslipDetail(r.Context(), scope, id)
+	slip, err := h.svc.GetPayslipDetail(r.Context(), p.UserID, scope, id)
 	if err != nil {
 		httpx.Fail(w, r, err)
 		return

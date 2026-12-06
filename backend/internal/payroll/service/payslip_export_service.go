@@ -35,14 +35,33 @@ type PayslipDownload struct {
 	File         *ExportFile
 }
 
-func (s *Service) ListPayslips(ctx context.Context, scope rbac.ResolvedScope, f domain.PayslipFilter) ([]domain.Payslip, error) {
-	return s.repo.ListPayslips(ctx, scope, f)
+func (s *Service) ListPayslips(ctx context.Context, scope rbac.ResolvedScope, f domain.PayslipFilter, page httpx.PageRequest) ([]domain.Payslip, int, error) {
+	if len(f.Search) > 100 {
+		f.Search = f.Search[:100]
+	}
+	return s.repo.ListPayslips(ctx, scope, f, page)
 }
 
-func (s *Service) GetPayslipDetail(ctx context.Context, scope rbac.ResolvedScope, id uuid.UUID) (*domain.Payslip, error) {
+func (s *Service) GetPayslipDetail(ctx context.Context, actor uuid.UUID, scope rbac.ResolvedScope, id uuid.UUID) (*domain.Payslip, error) {
 	p, err := s.repo.GetPayslipByID(ctx, scope, id)
 	if err != nil {
 		return nil, mapErr(err, "")
+	}
+	sev := audit.SeverityInfo
+	if scope.EmployeeID == nil || *scope.EmployeeID != p.EmployeeID {
+		sev = audit.SeverityHigh
+	}
+	if err := s.repo.LogAudit(ctx, audit.Entry{
+		ActorUserID: &actor, Action: "PAYSLIP_VIEWED",
+		EntityType: "PAYSLIP", EntityID: &p.ID,
+		Severity: sev,
+		NewValues: map[string]any{
+			"payslip_number": p.PayslipNumber,
+			"period_code":    p.PeriodCode,
+			"employee_code":  p.EmployeeCode,
+		},
+	}); err != nil {
+		slog.Error("gagal mencatat audit PAYSLIP_VIEWED", "err", err)
 	}
 	return p, nil
 }
@@ -56,10 +75,14 @@ func (s *Service) DownloadPayslip(ctx context.Context, actor uuid.UUID, scope rb
 	}
 	fileName := fmt.Sprintf("slip-gaji-%s-%s.pdf", p.PeriodCode, p.EmployeeCode)
 
+	sev := audit.SeverityInfo
+	if scope.EmployeeID == nil || *scope.EmployeeID != p.EmployeeID {
+		sev = audit.SeverityHigh
+	}
 	if err := s.repo.LogAudit(ctx, audit.Entry{
 		ActorUserID: &actor, Action: "PAYSLIP_DOWNLOADED",
 		EntityType: "PAYSLIP", EntityID: &p.ID,
-		Severity: audit.SeverityInfo,
+		Severity: sev,
 		NewValues: map[string]any{
 			"payslip_number": p.PayslipNumber,
 			"period_code":    p.PeriodCode,
@@ -152,6 +175,7 @@ func (s *Service) ExportPeriod(ctx context.Context, actor, periodID uuid.UUID, e
 			},
 		}); err != nil {
 			slog.Error("gagal mencatat audit PAYROLL_BANK_EXPORTED", "err", err)
+			return nil, fmt.Errorf("gagal mencatat audit transfer bank: %w", err)
 		}
 		return &ExportFile{
 			Data:        data,
@@ -168,12 +192,14 @@ func (s *Service) ExportPeriod(ctx context.Context, actor, periodID uuid.UUID, e
 		if err != nil {
 			return nil, err
 		}
-		_ = s.repo.LogAudit(ctx, audit.Entry{
+		if err := s.repo.LogAudit(ctx, audit.Entry{
 			ActorUserID: &actor, Action: "PAYROLL_REPORT_EXPORTED",
 			EntityType: "PAYROLL_PERIOD", EntityID: &periodID,
-			Severity: audit.SeverityHigh,
+			Severity:  audit.SeverityHigh,
 			NewValues: map[string]any{"period_code": period.PeriodCode, "type": "tax", "format": "xlsx", "rows": len(records)},
-		})
+		}); err != nil {
+			slog.Error("gagal mencatat audit PAYROLL_REPORT_EXPORTED (tax)", "err", err)
+		}
 		return &ExportFile{
 			Data:        data,
 			ContentType: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
@@ -209,12 +235,14 @@ func (s *Service) ExportPeriod(ctx context.Context, actor, periodID uuid.UUID, e
 				FileName:    fmt.Sprintf("rekap-payroll-%s.xlsx", period.PeriodCode),
 			}
 		}
-		_ = s.repo.LogAudit(ctx, audit.Entry{
+		if err := s.repo.LogAudit(ctx, audit.Entry{
 			ActorUserID: &actor, Action: "PAYROLL_REPORT_EXPORTED",
 			EntityType: "PAYROLL_PERIOD", EntityID: &periodID,
-			Severity: audit.SeverityHigh,
+			Severity:  audit.SeverityHigh,
 			NewValues: map[string]any{"period_code": period.PeriodCode, "type": "summary", "format": format, "rows": len(records)},
-		})
+		}); err != nil {
+			slog.Error("gagal mencatat audit PAYROLL_REPORT_EXPORTED (summary)", "err", err)
+		}
 		return &file, nil
 
 	default:
@@ -223,6 +251,72 @@ func (s *Service) ExportPeriod(ctx context.Context, actor, periodID uuid.UUID, e
 }
 
 func (s *Service) buildBankCSV(period *domain.PayrollPeriod, rows []domain.BankTransferRow, bankFormat string) ([]byte, error) {
+	if s.cipher == nil {
+		return nil, httpx.NewError(500, "ENCRYPTION_UNAVAILABLE", "Layanan dekripsi rekening bank tidak tersedia.")
+	}
+
+	// Validasi ketat sebelum menulis berkas: fail-closed jika rekening tidak lengkap, gagal dekripsi, atau berubah pasca-approval!
+	type verifiedRow struct {
+		row    domain.BankTransferRow
+		accNo  string
+		holder string
+	}
+	verified := make([]verifiedRow, 0, len(rows))
+	var missingCodes []string
+	var mismatchCodes []string
+
+	for _, row := range rows {
+		bankName := strings.TrimSpace(row.BankName)
+		bankCode := strings.TrimSpace(row.BankCode)
+		if len(row.AccountNumberEnc) == 0 || bankName == "" || (bankFormat == "mandiri" && bankCode == "") {
+			missingCodes = append(missingCodes, row.EmployeeCode)
+			continue
+		}
+		plain, err := s.cipher.Decrypt(row.AccountNumberEnc, security.AAD(row.EmployeeID, "bank_account"))
+		if err != nil {
+			slog.Error("gagal dekripsi rekening bank karyawan saat export CSV", "employee_code", row.EmployeeCode, "err", err)
+			return nil, httpx.NewError(500, "DECRYPTION_FAILED", "Gagal mendekripsi nomor rekening karyawan "+row.EmployeeCode+".")
+		}
+		accNo := strings.TrimSpace(string(plain))
+		if accNo == "" {
+			missingCodes = append(missingCodes, row.EmployeeCode)
+			continue
+		}
+		last4 := accNo
+		if len(last4) > 4 {
+			last4 = last4[len(last4)-4:]
+		}
+		holder := strings.TrimSpace(row.AccountHolderName)
+		if holder == "" {
+			holder = row.FullName
+		}
+
+		// Anti-fraud: cocokkan rekening live dengan snapshot yang disetujui Director!
+		snapLast4 := strings.TrimSpace(row.SnapshotAccountLast4)
+		snapBank := strings.TrimSpace(row.SnapshotBankName)
+		snapHolder := strings.TrimSpace(row.SnapshotAccountHolder)
+		if snapLast4 != "" {
+			if last4 != snapLast4 ||
+				(snapBank != "" && !strings.EqualFold(bankName, snapBank)) ||
+				(snapHolder != "" && !strings.EqualFold(holder, snapHolder)) {
+				mismatchCodes = append(mismatchCodes, row.EmployeeCode)
+				continue
+			}
+		}
+		verified = append(verified, verifiedRow{row: row, accNo: accNo, holder: holder})
+	}
+
+	if len(mismatchCodes) > 0 {
+		return nil, httpx.NewError(409, "BANK_ACCOUNT_MISMATCH",
+			fmt.Sprintf("Data rekening bank berubah pasca-kalkulasi/approval untuk karyawan: %s. Hitung ulang & setujui ulang sebelum ekspor transfer bank.",
+				strings.Join(mismatchCodes, ", ")))
+	}
+	if len(missingCodes) > 0 {
+		return nil, httpx.NewError(422, "BANK_ACCOUNT_INCOMPLETE",
+			fmt.Sprintf("Data rekening bank belum lengkap untuk karyawan: %s. Lengkapi rekening sebelum ekspor transfer bank.",
+				strings.Join(missingCodes, ", ")))
+	}
+
 	var buf bytes.Buffer
 	// UTF-8 BOM agar Excel di Windows membuka nama karyawan dengan rapi.
 	buf.Write([]byte{0xEF, 0xBB, 0xBF})
@@ -238,30 +332,18 @@ func (s *Service) buildBankCSV(period *domain.PayrollPeriod, rows []domain.BankT
 		_ = w.Write([]string{"Kode Karyawan", "Nama Penerima", "Departemen", "Nama Bank", "Kode Bank", "No Rekening", "Nominal Net (IDR)", "Berita Transfer", "Email"})
 	}
 
-	for _, row := range rows {
-		accNo := ""
-		if len(row.AccountNumberEnc) > 0 && s.cipher != nil {
-			if plain, err := s.cipher.Decrypt(row.AccountNumberEnc, security.AAD(row.EmployeeID, "bank_account")); err == nil {
-				accNo = string(plain)
-			}
-		}
-		if accNo == "" && row.AccountLast4 != "" {
-			accNo = "****" + row.AccountLast4
-		}
-		holder := row.AccountHolderName
-		if holder == "" {
-			holder = row.FullName
-		}
+	for _, vr := range verified {
+		row := vr.row
 		amtStr := strconv.FormatInt(row.NetTakeHomePay, 10)
 		switch bankFormat {
 		case "bca":
-			_ = w.Write([]string{safeCell(accNo), safeCell(holder), amtStr, "IDR", remark, safeCell(row.Email), safeCell(row.BankName)})
+			_ = w.Write([]string{safeCell(vr.accNo), safeCell(vr.holder), amtStr, "IDR", remark, safeCell(row.Email), safeCell(row.BankName)})
 		case "mandiri":
-			_ = w.Write([]string{safeCell(accNo), safeCell(holder), safeCell(row.BankCode), safeCell(row.BankName), "IDR", amtStr, remark, safeCell(row.Email)})
+			_ = w.Write([]string{safeCell(vr.accNo), safeCell(vr.holder), safeCell(row.BankCode), safeCell(row.BankName), "IDR", amtStr, remark, safeCell(row.Email)})
 		default:
 			_ = w.Write([]string{
-				safeCell(row.EmployeeCode), safeCell(holder), safeCell(row.DepartmentName),
-				safeCell(row.BankName), safeCell(row.BankCode), safeCell(accNo),
+				safeCell(row.EmployeeCode), safeCell(vr.holder), safeCell(row.DepartmentName),
+				safeCell(row.BankName), safeCell(row.BankCode), safeCell(vr.accNo),
 				amtStr, remark, safeCell(row.Email),
 			})
 		}

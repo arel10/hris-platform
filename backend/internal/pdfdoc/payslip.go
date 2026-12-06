@@ -146,6 +146,11 @@ func RenderPayslip(p Payslip) ([]byte, error) {
 	pdf.SetTitle(cleanText("Slip Gaji - "+p.EmployeeName+" ("+p.PeriodCode+")"), true)
 	pdf.SetAuthor("Ranah HRIS", true)
 	pdf.SetCreator("Ranah — Sistem Manajemen SDM", true)
+	pdf.SetCatalogSort(true)
+	if !p.PrintedAt.IsZero() {
+		pdf.SetCreationDate(p.PrintedAt)
+		pdf.SetModificationDate(p.PrintedAt)
+	}
 
 	tr := pdf.UnicodeTranslatorFromDescriptor("")
 	enc := func(s string) string {
@@ -161,14 +166,17 @@ func RenderPayslip(p Payslip) ([]byte, error) {
 		}
 	}
 
-	pageW, _ := pdf.GetPageSize()
+	pageW, pageH := pdf.GetPageSize()
 	usableW := pageW - marginL - marginR
+	bottomLimit := pageH - marginB
 
 	pdf.AddPage()
 
-	// Top Emerald accent bar
-	pdf.SetFillColor(colorEmerald[0], colorEmerald[1], colorEmerald[2])
-	pdf.Rect(0, 0, pageW, 2.2, "F")
+	drawTopBar := func() {
+		pdf.SetFillColor(colorEmerald[0], colorEmerald[1], colorEmerald[2])
+		pdf.Rect(0, 0, pageW, 2.2, "F")
+	}
+	drawTopBar()
 
 	// Header perusahaan & judul slip gaji
 	y := marginT
@@ -278,15 +286,28 @@ func RenderPayslip(p Payslip) ([]byte, error) {
 	halfW := (usableW - gap) / 2.0
 	rightX := marginL + halfW + gap
 
-	// Header kolom kiri & kanan
-	pdf.SetFillColor(colorObsidian[0], colorObsidian[1], colorObsidian[2])
-	pdf.SetTextColor(colorWhite[0], colorWhite[1], colorWhite[2])
-	pdf.SetFont("Helvetica", "B", 8.2)
-	pdf.SetXY(marginL, y)
-	pdf.CellFormat(halfW, 7.0, enc("  PENDAPATAN (EARNINGS)"), "", 0, "L", true, 0, "")
-	pdf.SetXY(rightX, y)
-	pdf.CellFormat(halfW, 7.0, enc("  POTONGAN (DEDUCTIONS)"), "", 0, "L", true, 0, "")
-	y += 7.5
+	ensureSpace := func(need float64) bool {
+		if y+need <= bottomLimit {
+			return false
+		}
+		pdf.AddPage()
+		drawTopBar()
+		y = marginT
+		return true
+	}
+
+	drawItemsHeader := func() {
+		pdf.SetFillColor(colorObsidian[0], colorObsidian[1], colorObsidian[2])
+		pdf.SetTextColor(colorWhite[0], colorWhite[1], colorWhite[2])
+		pdf.SetFont("Helvetica", "B", 8.2)
+		pdf.SetXY(marginL, y)
+		pdf.CellFormat(halfW, 7.0, enc("  PENDAPATAN (EARNINGS)"), "", 0, "L", true, 0, "")
+		pdf.SetXY(rightX, y)
+		pdf.CellFormat(halfW, 7.0, enc("  POTONGAN (DEDUCTIONS)"), "", 0, "L", true, 0, "")
+		y += 7.5
+	}
+
+	drawItemsHeader()
 
 	maxRows := max(len(p.Earnings), len(p.Deductions), 1)
 
@@ -294,6 +315,11 @@ func RenderPayslip(p Payslip) ([]byte, error) {
 	pdf.SetLineWidth(0.2)
 	for i := range maxRows {
 		rowH := 6.2
+		if ensureSpace(rowH + 8.0) {
+			drawItemsHeader()
+			pdf.SetDrawColor(colorLine[0], colorLine[1], colorLine[2])
+			pdf.SetLineWidth(0.2)
+		}
 		if i%2 == 1 {
 			pdf.SetFillColor(colorZebra[0], colorZebra[1], colorZebra[2])
 			pdf.Rect(marginL, y, halfW, rowH, "F")
@@ -323,6 +349,7 @@ func RenderPayslip(p Payslip) ([]byte, error) {
 	}
 
 	// Baris Total Pendapatan & Total Potongan
+	ensureSpace(10.0)
 	y += 1.0
 	pdf.SetFillColor(colorTotalBg[0], colorTotalBg[1], colorTotalBg[2])
 	pdf.Rect(marginL, y, halfW, 7.2, "F")
@@ -342,11 +369,17 @@ func RenderPayslip(p Payslip) ([]byte, error) {
 	pdf.CellFormat(28, 5.0, enc(FormatIDR(p.TotalDeductions)), "", 0, "R", false, 0, "")
 	y += 11.0
 
-	// Kotak Take Home Pay + Terbilang
+	// Kotak Take Home Pay + Terbilang (tinggi dinamis agar teks panjang tidak meluap keluar kotak)
+	terbilangText := enc("Terbilang: " + TerbilangRupiah(p.NetTakeHomePay))
+	pdf.SetFont("Helvetica", "I", 8.0)
+	tbLines := pdf.SplitLines([]byte(terbilangText), usableW-8)
+	thpBoxH := max(18.0, 12.5+float64(max(len(tbLines), 1))*4.0)
+	ensureSpace(thpBoxH + 4.0)
+
 	pdf.SetFillColor(colorEmeraldSoft[0], colorEmeraldSoft[1], colorEmeraldSoft[2])
 	pdf.SetDrawColor(colorEmeraldLine[0], colorEmeraldLine[1], colorEmeraldLine[2])
 	pdf.SetLineWidth(0.45)
-	pdf.Rect(marginL, y, usableW, 18.0, "DF")
+	pdf.Rect(marginL, y, usableW, thpBoxH, "DF")
 
 	pdf.SetXY(marginL+4, y+3.0)
 	pdf.SetFont("Helvetica", "B", 9.5)
@@ -358,11 +391,12 @@ func RenderPayslip(p Payslip) ([]byte, error) {
 	pdf.SetXY(marginL+4, y+10.5)
 	pdf.SetFont("Helvetica", "I", 8.0)
 	pdf.SetTextColor(colorMuted[0], colorMuted[1], colorMuted[2])
-	pdf.MultiCell(usableW-8, 4.0, enc("Terbilang: "+TerbilangRupiah(p.NetTakeHomePay)), "", "L", false)
-	y += 22.0
+	pdf.MultiCell(usableW-8, 4.0, terbilangText, "", "L", false)
+	y += thpBoxH + 4.0
 
 	// Blok Informasional: Iuran Ditanggung Perusahaan (tidak memotong THP)
 	if len(p.CompanyItems) > 0 {
+		ensureSpace(12.0)
 		pdf.SetXY(marginL, y)
 		pdf.SetFont("Helvetica", "B", 7.8)
 		pdf.SetTextColor(colorMuted[0], colorMuted[1], colorMuted[2])
@@ -371,6 +405,7 @@ func RenderPayslip(p Payslip) ([]byte, error) {
 		pdf.SetDrawColor(colorLine[0], colorLine[1], colorLine[2])
 		pdf.SetLineWidth(0.2)
 		for _, ci := range p.CompanyItems {
+			ensureSpace(6.0)
 			pdf.SetXY(marginL+2, y)
 			pdf.SetFont("Helvetica", "", 7.8)
 			pdf.SetTextColor(colorMuted[0], colorMuted[1], colorMuted[2])
@@ -383,6 +418,7 @@ func RenderPayslip(p Payslip) ([]byte, error) {
 	}
 
 	// Footer Kerahasiaan & Verification Hash
+	ensureSpace(18.0)
 	pdf.SetDrawColor(colorLine[0], colorLine[1], colorLine[2])
 	pdf.SetLineWidth(0.3)
 	pdf.Line(marginL, y, pageW-marginR, y)

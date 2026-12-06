@@ -1,8 +1,8 @@
 "use client";
 
 import Link from "next/link";
-import { useEffect, useState } from "react";
-import { api } from "@/lib/api";
+import { useCallback, useEffect, useState } from "react";
+import { api, ApiError } from "@/lib/api";
 import { Alert, StatCard, StatusBadge } from "@/components/ui";
 import {
   IconActivity,
@@ -10,6 +10,9 @@ import {
   IconBriefcase,
   IconCheckCircle,
   IconClock,
+  IconEye,
+  IconEyeOff,
+  IconRefresh,
   IconUsers,
   IconWallet,
 } from "@/components/icons";
@@ -20,6 +23,7 @@ import {
   formatIDR,
   type DashboardResponse,
 } from "@/lib/payroll-types";
+import { formatDateID, formatTimeWIB } from "@/lib/date";
 
 const TODAY_LABEL: Record<string, string> = {
   NOT_CHECKED_IN: "Belum Check-In",
@@ -29,18 +33,37 @@ const TODAY_LABEL: Record<string, string> = {
   HOLIDAY: "Hari Libur",
 };
 
-export function DashboardLivePanel() {
+export function DashboardLivePanel({ canApprovePayroll }: { canApprovePayroll: boolean }) {
   const [data, setData] = useState<DashboardResponse | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+  const [showPayslipAmount, setShowPayslipAmount] = useState(false);
+
+  const load = useCallback(async (signal?: AbortSignal) => {
+    setLoading(true);
+    setError(null);
+    try {
+      const res = await api<DashboardResponse>("/reports/dashboard", { signal });
+      setData(res.data);
+    } catch (e) {
+      if (e instanceof DOMException && e.name === "AbortError") return;
+      if (e instanceof ApiError && e.status === 403) {
+        setData(null);
+      } else {
+        setError(e instanceof ApiError ? e.message : "Gagal memuat ringkasan KPI langsung.");
+      }
+    } finally {
+      if (!signal?.aborted) setLoading(false);
+    }
+  }, []);
 
   useEffect(() => {
     const ctrl = new AbortController();
-    api<DashboardResponse>("/reports/dashboard", { signal: ctrl.signal })
-      .then((res) => setData(res.data))
-      .catch(() => {});
+    load(ctrl.signal);
     return () => ctrl.abort();
-  }, []);
+  }, [load]);
 
-  if (!data) {
+  if (loading && !data) {
     return (
       <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
         {[1, 2, 3, 4].map((i) => (
@@ -50,24 +73,59 @@ export function DashboardLivePanel() {
     );
   }
 
+  if (error && !data) {
+    return (
+      <Alert tone="danger" title="Gagal memuat ringkasan dashboard">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <span>{error}</span>
+          <button type="button" className="btn-secondary btn-sm" onClick={() => load()}>
+            <IconRefresh size={13} /> Muat ulang
+          </button>
+        </div>
+      </Alert>
+    );
+  }
+
+  if (!data) return null;
+
   const maxTrend = Math.max(1, ...(data.payroll?.trend.map((t) => t.total_company_cost) ?? [1]));
+
+  // Hitung jumlah kartu eksekutif agar grid responsif tanpa kolom kosong.
+  let execCardCount = 0;
+  if (data.hr) execCardCount += 2;
+  if (data.payroll?.active_period) execCardCount += 1;
+  if (data.director || data.hr || data.payroll) execCardCount += 1;
+  const execGridClass =
+    execCardCount <= 2
+      ? "grid gap-4 sm:grid-cols-2"
+      : execCardCount === 3
+        ? "grid gap-4 sm:grid-cols-3"
+        : "grid gap-4 sm:grid-cols-2 lg:grid-cols-4";
 
   return (
     <div className="space-y-5">
-      {/* Banner Persetujuan Payroll untuk Director */}
+      {/* Banner Persetujuan Payroll — dibedakan antara Director (approver) vs Finance (info) */}
       {data.payroll?.awaiting_approval && (
-        <Alert tone="warning" title={`Payroll ${data.payroll.awaiting_approval.name} Menunggu Persetujuan Anda`}>
+        <Alert
+          tone={canApprovePayroll ? "warning" : "info"}
+          title={
+            canApprovePayroll
+              ? `Payroll ${data.payroll.awaiting_approval.name} Menunggu Persetujuan Anda`
+              : `Payroll ${data.payroll.awaiting_approval.name} Menunggu Persetujuan Director`
+          }
+        >
           <div className="mt-1 flex flex-wrap items-center justify-between gap-2">
             <span>
               Total Take Home Pay{" "}
               <strong className="font-mono">{formatIDR(data.payroll.awaiting_approval.total_net)}</strong> untuk{" "}
-              {data.payroll.awaiting_approval.total_employees} karyawan (bayar {data.payroll.awaiting_approval.payment_date}).
+              {data.payroll.awaiting_approval.total_employees} karyawan (bayar{" "}
+              {formatDateID(data.payroll.awaiting_approval.payment_date)}).
             </span>
             <Link
               href={`/payroll/${data.payroll.awaiting_approval.id}`}
               className="inline-flex items-center gap-1 font-semibold underline underline-offset-4"
             >
-              Tinjau &amp; Setujui <IconArrowRight size={13} />
+              {canApprovePayroll ? "Tinjau & Setujui" : "Lihat Periode"} <IconArrowRight size={13} />
             </Link>
           </div>
         </Alert>
@@ -75,7 +133,7 @@ export function DashboardLivePanel() {
 
       {/* KPI Eksekutif HR / Finance / Director */}
       {(data.hr || data.payroll) && (
-        <section className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+        <section className={execGridClass}>
           {data.hr && (
             <>
               <StatCard
@@ -162,7 +220,7 @@ export function DashboardLivePanel() {
         </section>
       )}
 
-      {/* Ringkasan Pribadi Karyawan (Absensi + Sisa Cuti + Slip Gaji Terakhir) */}
+      {/* Ringkasan Pribadi Karyawan (Absensi + Sisa Cuti + Slip Gaji Terakhir bermasking UU PDP) */}
       {data.employee && (
         <section className="grid gap-4 sm:grid-cols-3">
           <Link href="/attendance" className="card-hover p-4">
@@ -170,7 +228,13 @@ export function DashboardLivePanel() {
             <p className="mt-1 text-lg font-semibold text-ink">
               {TODAY_LABEL[data.employee.today_status] ?? data.employee.today_status}
             </p>
-            <p className="mt-1 text-xs text-accent">Buka halaman check-in →</p>
+            <p className="mt-1 text-xs text-muted">
+              {data.employee.check_in_at
+                ? `Masuk ${formatTimeWIB(data.employee.check_in_at)}${
+                    data.employee.check_out_at ? ` · Pulang ${formatTimeWIB(data.employee.check_out_at)}` : ""
+                  }`
+                : "Buka halaman check-in →"}
+            </p>
           </Link>
           <Link href="/leaves" className="card-hover p-4">
             <p className="text-xs font-medium text-muted">Sisa Cuti Tahunan</p>
@@ -183,16 +247,34 @@ export function DashboardLivePanel() {
                 : "Tidak ada pengajuan tertunda"}
             </p>
           </Link>
-          <Link href="/payroll/payslips" className="card-hover p-4">
-            <p className="text-xs font-medium text-muted">Slip Gaji Terakhir</p>
+          <div className="card p-4 transition-colors hover:border-ink/25">
+            <div className="flex items-center justify-between gap-2">
+              <p className="text-xs font-medium text-muted">Slip Gaji Terakhir</p>
+              {data.employee.latest_payslip && (
+                <button
+                  type="button"
+                  onClick={() => setShowPayslipAmount((v) => !v)}
+                  className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[11px] font-medium text-muted transition hover:bg-subtle hover:text-ink"
+                  aria-label={showPayslipAmount ? "Sembunyikan nominal gaji" : "Tampilkan nominal gaji"}
+                >
+                  {showPayslipAmount ? <IconEyeOff size={13} /> : <IconEye size={13} />}
+                  {showPayslipAmount ? "Sembunyikan" : "Tampilkan"}
+                </button>
+              )}
+            </div>
             {data.employee.latest_payslip ? (
               <>
                 <p className="mt-1 font-mono text-lg font-semibold tabular-nums text-emerald-700">
-                  {formatIDR(data.employee.latest_payslip.net_take_home_pay)}
+                  {showPayslipAmount
+                    ? formatIDR(data.employee.latest_payslip.net_take_home_pay)
+                    : "Rp ••••••••"}
                 </p>
-                <p className="mt-1 text-xs text-muted">
-                  {data.employee.latest_payslip.period_name} · Unduh PDF →
-                </p>
+                <Link
+                  href="/payroll/payslips"
+                  className="mt-1 inline-flex items-center gap-1 text-xs text-accent hover:underline underline-offset-4"
+                >
+                  {data.employee.latest_payslip.period_name} · Unduh PDF <IconArrowRight size={12} />
+                </Link>
               </>
             ) : (
               <>
@@ -200,7 +282,7 @@ export function DashboardLivePanel() {
                 <p className="mt-1 text-xs text-muted">Slip gaji muncul pasca payroll terkunci</p>
               </>
             )}
-          </Link>
+          </div>
         </section>
       )}
 
@@ -218,13 +300,21 @@ export function DashboardLivePanel() {
           </div>
           <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 md:grid-cols-6">
             {data.payroll.trend.map((pt) => {
-              const hComp = Math.max(10, Math.round((pt.total_company_cost / maxTrend) * 90));
-              const hNet = Math.max(8, Math.round((pt.total_net / maxTrend) * 90));
+              const hComp = pt.total_company_cost <= 0 ? 0 : Math.max(10, Math.round((pt.total_company_cost / maxTrend) * 90));
+              const hNet = pt.total_net <= 0 ? 0 : Math.max(8, Math.round((pt.total_net / maxTrend) * 90));
               return (
                 <div key={pt.period_code} className="flex flex-col items-center rounded-xl border border-line bg-subtle/30 p-2.5">
                   <div className="flex h-[98px] items-end gap-1.5">
-                    <div className="w-4 rounded-t bg-ink/85" style={{ height: `${hComp}px` }} title={`Biaya: ${formatIDR(pt.total_company_cost)}`} />
-                    <div className="w-4 rounded-t bg-emerald-600" style={{ height: `${hNet}px` }} title={`THP: ${formatIDR(pt.total_net)}`} />
+                    <div
+                      className="w-4 rounded-t bg-ink/85"
+                      style={{ height: `${hComp}px` }}
+                      title={`Biaya: ${formatIDR(pt.total_company_cost)}`}
+                    />
+                    <div
+                      className="w-4 rounded-t bg-emerald-600"
+                      style={{ height: `${hNet}px` }}
+                      title={`THP: ${formatIDR(pt.total_net)}`}
+                    />
                   </div>
                   <p className="mt-1.5 font-mono text-[11px] font-semibold text-ink">{pt.period_code}</p>
                   <StatusBadge tone={PERIOD_STATUS_TONE[pt.status]}>

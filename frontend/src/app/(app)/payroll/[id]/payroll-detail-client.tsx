@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api, apiDownload, ApiError } from "@/lib/api";
 import {
   Alert,
@@ -38,11 +38,13 @@ import {
   type PeriodDetailResponse,
   type PeriodStatus,
 } from "@/lib/payroll-types";
+import { formatDateID, formatDateTimeWIB } from "@/lib/date";
 
 interface Props {
   periodId: string;
   currentUserId: string;
-  roleCode: string;
+  canBypassSoD: boolean;
+  canManage: boolean;
   canCalculate: boolean;
   canVerify: boolean;
   canApprove: boolean;
@@ -84,7 +86,8 @@ function stepIndex(status: PeriodStatus): number {
 export function PayrollDetailClient({
   periodId,
   currentUserId,
-  roleCode,
+  canBypassSoD,
+  canManage,
   canCalculate,
   canVerify,
   canApprove,
@@ -94,10 +97,12 @@ export function PayrollDetailClient({
   const [detail, setDetail] = useState<PeriodDetailResponse | null>(null);
   const [records, setRecords] = useState<PayrollRecord[]>([]);
   const [total, setTotal] = useState(0);
+  const [totalPages, setTotalPages] = useState(1);
   const [page, setPage] = useState(1);
-  const perPage = 20;
+  const [perPage, setPerPage] = useState(20);
   const [deptId, setDeptId] = useState("");
   const [search, setSearch] = useState("");
+  const [debouncedSearch, setDebouncedSearch] = useState("");
   const [depts, setDepts] = useState<DeptOpt[]>([]);
   const [compact, setCompact] = useState(true);
 
@@ -105,16 +110,25 @@ export function PayrollDetailClient({
   const [error, setError] = useState<string | null>(null);
   const [info, setInfo] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [exporting, setExporting] = useState<string | null>(null);
 
   // Side Drawer Rincian 1 Karyawan
+  const [drawerOpen, setDrawerOpen] = useState(false);
   const [drawerRec, setDrawerRec] = useState<PayrollRecord | null>(null);
   const [drawerLoading, setDrawerLoading] = useState(false);
+  const drawerAbortRef = useRef<AbortController | null>(null);
+  const prevStatusRef = useRef<PeriodStatus | null>(null);
 
   // Modals Aksi Status & Export
-  const [actionModal, setActionModal] = useState<"verify" | "approve" | "reject" | "lock" | "bank" | null>(null);
+  const [actionModal, setActionModal] = useState<"verify" | "approve" | "reject" | "lock" | "bank" | "recalculate" | null>(null);
   const [actionNotes, setActionNotes] = useState("");
   const [bankFormat, setBankFormat] = useState<"generic" | "bca" | "mandiri">("generic");
   const [modalErr, setModalErr] = useState<string | null>(null);
+
+  useEffect(() => {
+    const t = setTimeout(() => setDebouncedSearch(search.trim()), 300);
+    return () => clearTimeout(t);
+  }, [search]);
 
   useEffect(() => {
     api<DeptOpt[]>("/org/departments?per_page=100")
@@ -122,59 +136,146 @@ export function PayrollDetailClient({
       .catch(() => {});
   }, []);
 
-  const loadAll = useCallback(
+  const loadPeriod = useCallback(
     async (signal?: AbortSignal) => {
-      setLoading(true);
+      const dRes = await api<PeriodDetailResponse>(`/payroll/periods/${periodId}`, { signal });
+      setDetail(dRes.data);
+      return dRes.data;
+    },
+    [periodId],
+  );
+
+  const loadRecords = useCallback(
+    async (signal?: AbortSignal, silent = false) => {
+      if (!silent) setLoading(true);
       try {
         const params = new URLSearchParams({
           page: String(page),
           per_page: String(perPage),
         });
         if (deptId) params.set("department_id", deptId);
-        if (search.trim()) params.set("q", search.trim());
+        if (debouncedSearch) params.set("q", debouncedSearch);
 
-        const [dRes, rRes] = await Promise.all([
-          api<PeriodDetailResponse>(`/payroll/periods/${periodId}`, { signal }),
-          api<PayrollRecord[]>(`/payroll/periods/${periodId}/records?${params}`, { signal }),
-        ]);
-        setDetail(dRes.data);
+        const rRes = await api<PayrollRecord[]>(`/payroll/periods/${periodId}/records?${params}`, { signal });
         setRecords(rRes.data);
-        setTotal(Number(rRes.meta.total ?? rRes.data.length));
+        const totalItems = Number(rRes.meta.total_items ?? rRes.data.length);
+        setTotal(totalItems);
+        setTotalPages(Math.max(1, Number(rRes.meta.total_pages ?? Math.ceil(totalItems / perPage))));
+        setError(null);
+      } catch (e) {
+        if (e instanceof DOMException && e.name === "AbortError") return;
+        setError(e instanceof ApiError ? e.message : "Gagal memuat rincian payroll.");
+      } finally {
+        if (!signal?.aborted && !silent) setLoading(false);
+      }
+    },
+    [periodId, page, perPage, deptId, debouncedSearch],
+  );
+
+  const refreshAll = useCallback(
+    async (signal?: AbortSignal, silent = false) => {
+      if (!silent) setLoading(true);
+      try {
+        await Promise.all([loadPeriod(signal), loadRecords(signal, true)]);
         setError(null);
       } catch (e) {
         if (e instanceof DOMException && e.name === "AbortError") return;
         setError(e instanceof ApiError ? e.message : "Gagal memuat detail periode payroll.");
       } finally {
-        if (!signal?.aborted) setLoading(false);
+        if (!signal?.aborted && !silent) setLoading(false);
       }
     },
-    [periodId, page, perPage, deptId, search],
+    [loadPeriod, loadRecords],
   );
 
+  // Muat metadata periode saat mount / ganti periodId
   useEffect(() => {
     const ctrl = new AbortController();
-    loadAll(ctrl.signal);
+    loadPeriod(ctrl.signal).catch((e) => {
+      if (e instanceof DOMException && e.name === "AbortError") return;
+      setError(e instanceof ApiError ? e.message : "Gagal memuat detail periode payroll.");
+    });
     return () => ctrl.abort();
-  }, [loadAll]);
+  }, [loadPeriod]);
 
-  // Auto-polling setiap 1.5 detik selama background worker CALCULATING berjalan.
+  // Muat ulang hanya tabel records saat filter / search / pagination berubah
   useEffect(() => {
-    if (detail?.period.status !== "CALCULATING") return;
-    const t = setInterval(() => {
-      loadAll();
-    }, 1500);
-    return () => clearInterval(t);
-  }, [detail?.period.status, loadAll]);
+    const ctrl = new AbortController();
+    loadRecords(ctrl.signal);
+    return () => ctrl.abort();
+  }, [loadRecords]);
+
+  // Sequential silent polling setiap 1.5 detik selama background worker CALCULATING berjalan (bebas tumpang tindih & flicker).
+  useEffect(() => {
+    const curStatus = detail?.period.status ?? null;
+    if (prevStatusRef.current === "CALCULATING" && curStatus && curStatus !== "CALCULATING") {
+      if (curStatus === "CALCULATED") {
+        setInfo("Kalkulasi batch payroll selesai. Silakan periksa rincian gaji karyawan di bawah.");
+      } else {
+        setInfo(null);
+      }
+    }
+    prevStatusRef.current = curStatus;
+
+    if (curStatus !== "CALCULATING") return;
+    let cancelled = false;
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    const ctrl = new AbortController();
+
+    const tick = async () => {
+      try {
+        const next = await loadPeriod(ctrl.signal);
+        if (!cancelled && next.period.status !== "CALCULATING") {
+          await loadRecords(ctrl.signal, true);
+          return;
+        }
+      } catch {
+        // Biarkan polling mencoba lagi kecuali dibatalkan
+      }
+      if (!cancelled) {
+        timer = setTimeout(tick, 1500);
+      }
+    };
+    timer = setTimeout(tick, 1500);
+    return () => {
+      cancelled = true;
+      ctrl.abort();
+      if (timer) clearTimeout(timer);
+    };
+  }, [detail?.period.status, loadPeriod, loadRecords]);
+
+  useEffect(() => {
+    return () => {
+      drawerAbortRef.current?.abort();
+    };
+  }, []);
+
+  function closeDrawer() {
+    drawerAbortRef.current?.abort();
+    drawerAbortRef.current = null;
+    setDrawerOpen(false);
+    setDrawerLoading(false);
+    setDrawerRec(null);
+  }
 
   async function openDrawer(recId: string) {
+    drawerAbortRef.current?.abort();
+    const ctrl = new AbortController();
+    drawerAbortRef.current = ctrl;
+    setDrawerOpen(true);
+    setDrawerRec(null);
     setDrawerLoading(true);
     try {
-      const res = await api<PayrollRecord>(`/payroll/periods/${periodId}/records/${recId}`);
-      setDrawerRec(res.data);
+      const res = await api<PayrollRecord>(`/payroll/periods/${periodId}/records/${recId}`, { signal: ctrl.signal });
+      if (!ctrl.signal.aborted) {
+        setDrawerRec(res.data);
+      }
     } catch (e) {
+      if (e instanceof DOMException && e.name === "AbortError") return;
+      setDrawerOpen(false);
       setError(e instanceof ApiError ? e.message : "Gagal memuat rincian perhitungan karyawan.");
     } finally {
-      setDrawerLoading(false);
+      if (!ctrl.signal.aborted) setDrawerLoading(false);
     }
   }
 
@@ -185,7 +286,7 @@ export function PayrollDetailClient({
     try {
       await api(`/payroll/periods/${periodId}/calculate`, { method: "POST" });
       setInfo("Kalkulasi batch payroll sedang diproses di latar belakang…");
-      await loadAll();
+      await refreshAll(undefined, true);
     } catch (e) {
       setError(e instanceof ApiError ? e.message : "Gagal memulai kalkulasi payroll.");
     } finally {
@@ -201,7 +302,10 @@ export function PayrollDetailClient({
     setError(null);
     setInfo(null);
     try {
-      if (actionModal === "verify") {
+      if (actionModal === "recalculate") {
+        await api(`/payroll/periods/${periodId}/calculate`, { method: "POST" });
+        setInfo("Hitung ulang batch payroll sedang diproses di latar belakang…");
+      } else if (actionModal === "verify") {
         await api(`/payroll/periods/${periodId}/verify`, { method: "POST", body: { notes: actionNotes } });
         setInfo("Periode berhasil diverifikasi Finance dan siap disetujui Director.");
       } else if (actionModal === "approve") {
@@ -228,7 +332,7 @@ export function PayrollDetailClient({
       }
       setActionModal(null);
       setActionNotes("");
-      await loadAll();
+      await refreshAll(undefined, true);
     } catch (err) {
       setModalErr(err instanceof ApiError ? (err.details[0]?.issue ?? err.message) : "Operasi gagal diproses.");
     } finally {
@@ -237,6 +341,8 @@ export function PayrollDetailClient({
   }
 
   async function exportSummary(type: "summary" | "tax", fmt: "xlsx" | "pdf") {
+    const key = `${type}-${fmt}`;
+    setExporting(key);
     setError(null);
     try {
       const code = detail?.period.period_code ?? "payroll";
@@ -247,6 +353,8 @@ export function PayrollDetailClient({
       await apiDownload(`/payroll/periods/${periodId}/export?type=${type}&format=${fmt}`, file);
     } catch (e) {
       setError(e instanceof ApiError ? e.message : "Gagal mengekspor laporan payroll.");
+    } finally {
+      setExporting(null);
     }
   }
 
@@ -254,7 +362,8 @@ export function PayrollDetailClient({
   const variance = detail?.variance;
   const curStep = period ? stepIndex(period.status) : 0;
   const isSameVerifier =
-    Boolean(period?.verified_by && period.verified_by === currentUserId) && roleCode !== "SUPER_ADMIN";
+    Boolean(period?.verified_by && period.verified_by === currentUserId) && !canBypassSoD;
+  const hasFilter = Boolean(deptId || debouncedSearch);
 
   const drawerGroups = useMemo(() => {
     const items = drawerRec?.items ?? [];
@@ -274,9 +383,17 @@ export function PayrollDetailClient({
       </div>
 
       <PageHeader
-        eyebrow={period ? `Periode ${period.period_code} · Cut-off ${period.attendance_start_date} s.d. ${period.attendance_end_date}` : "Detail Payroll"}
+        eyebrow={
+          period
+            ? `Periode ${period.period_code} · Cut-off ${formatDateID(period.attendance_start_date)} s.d. ${formatDateID(period.attendance_end_date)}`
+            : "Detail Payroll"
+        }
         title={period ? period.name : "Memuat periode…"}
-        description={period ? `Tanggal pembayaran: ${period.payment_date}${period.notes ? ` · ${period.notes}` : ""}` : undefined}
+        description={
+          period
+            ? `Tanggal pembayaran: ${formatDateID(period.payment_date)}${period.notes ? ` · ${period.notes}` : ""}`
+            : undefined
+        }
         actions={
           period && (
             <div className="flex flex-wrap items-center gap-2">
@@ -285,7 +402,14 @@ export function PayrollDetailClient({
                   type="button"
                   className={period.status === "DRAFT" ? "btn-primary btn-sm" : "btn-secondary btn-sm"}
                   disabled={busy}
-                  onClick={triggerCalculate}
+                  onClick={() => {
+                    if (period.status === "DRAFT") {
+                      triggerCalculate();
+                    } else {
+                      setModalErr(null);
+                      setActionModal("recalculate");
+                    }
+                  }}
                 >
                   <IconRefresh size={14} className={busy ? "animate-spin" : ""} />
                   {period.status === "DRAFT" ? "Hitung Gaji Batch" : "Hitung Ulang"}
@@ -363,17 +487,32 @@ export function PayrollDetailClient({
               )}
               {canExport && period.total_employees > 0 && (
                 <>
-                  <button type="button" className="btn-secondary btn-sm" onClick={() => exportSummary("summary", "xlsx")}>
+                  <button
+                    type="button"
+                    className="btn-secondary btn-sm"
+                    disabled={exporting !== null}
+                    onClick={() => exportSummary("summary", "xlsx")}
+                  >
                     <IconDownload size={14} />
-                    Excel
+                    {exporting === "summary-xlsx" ? "Menyiapkan…" : "Excel"}
                   </button>
-                  <button type="button" className="btn-secondary btn-sm" onClick={() => exportSummary("summary", "pdf")}>
+                  <button
+                    type="button"
+                    className="btn-secondary btn-sm"
+                    disabled={exporting !== null}
+                    onClick={() => exportSummary("summary", "pdf")}
+                  >
                     <IconDownload size={14} />
-                    PDF
+                    {exporting === "summary-pdf" ? "Menyiapkan…" : "PDF"}
                   </button>
-                  <button type="button" className="btn-secondary btn-sm" onClick={() => exportSummary("tax", "xlsx")}>
+                  <button
+                    type="button"
+                    className="btn-secondary btn-sm"
+                    disabled={exporting !== null}
+                    onClick={() => exportSummary("tax", "xlsx")}
+                  >
                     <IconDownload size={14} />
-                    Pajak/BPJS
+                    {exporting === "tax-xlsx" ? "Menyiapkan…" : "Pajak/BPJS"}
                   </button>
                 </>
               )}
@@ -421,6 +560,28 @@ export function PayrollDetailClient({
               );
             })}
           </div>
+          {(period.verified_by_name || period.approved_by_name || period.locked_by_name) && (
+            <div className="mt-3 flex flex-wrap gap-x-5 gap-y-1 border-t border-line/70 pt-2.5 text-[11px] text-muted">
+              {period.verified_by_name && (
+                <span>
+                  Verifikasi: <strong className="font-medium text-ink">{period.verified_by_name}</strong>{" "}
+                  ({formatDateTimeWIB(period.verified_at)})
+                </span>
+              )}
+              {period.approved_by_name && (
+                <span>
+                  Disetujui: <strong className="font-medium text-ink">{period.approved_by_name}</strong>{" "}
+                  ({formatDateTimeWIB(period.approved_at)})
+                </span>
+              )}
+              {period.locked_by_name && (
+                <span>
+                  Dikunci: <strong className="font-medium text-ink">{period.locked_by_name}</strong>{" "}
+                  ({formatDateTimeWIB(period.locked_at)})
+                </span>
+              )}
+            </div>
+          )}
         </section>
       )}
 
@@ -438,11 +599,18 @@ export function PayrollDetailClient({
       {period?.status === "LOCKED" && (
         <Alert tone="success" title="Periode Terkunci Permanen (Immutable)">
           Dikunci oleh {period.locked_by_name ?? "Finance/Admin"} pada{" "}
-          {period.locked_at ? new Date(period.locked_at).toLocaleString("id-ID") : "—"}. Seluruh slip gaji telah diterbitkan. Bila ditemukan selisih, buat entri baru di{" "}
-          <Link href="/payroll/components?tab=adjustments" className="font-semibold underline underline-offset-4">
-            Adjustment / Rapel
-          </Link>
-          .
+          {formatDateTimeWIB(period.locked_at)}. Seluruh slip gaji telah diterbitkan.
+          {canManage ? (
+            <>
+              {" "}Bila ditemukan selisih, buat entri baru di{" "}
+              <Link href="/payroll/components?tab=adjustments" className="font-semibold underline underline-offset-4">
+                Adjustment / Rapel
+              </Link>
+              .
+            </>
+          ) : (
+            " Bila ditemukan selisih, hubungi Finance untuk pencatatan Adjustment / Rapel pada periode berikutnya."
+          )}
         </Alert>
       )}
       {isSameVerifier && canApprove && period?.status === "VERIFIED" && (
@@ -542,21 +710,36 @@ export function PayrollDetailClient({
           </select>
         </div>
 
-        <div className="inline-flex rounded-lg border border-line bg-subtle p-0.5 text-xs">
-          <button
-            type="button"
-            onClick={() => setCompact(true)}
-            className={`rounded-md px-2.5 py-1 font-medium transition ${compact ? "bg-surface text-ink shadow-xs" : "text-muted"}`}
+        <div className="flex flex-wrap items-center gap-2">
+          <select
+            aria-label="Baris per halaman"
+            className="input w-28 text-xs font-mono"
+            value={perPage}
+            onChange={(e) => {
+              setPerPage(Number(e.target.value));
+              setPage(1);
+            }}
           >
-            Compact
-          </button>
-          <button
-            type="button"
-            onClick={() => setCompact(false)}
-            className={`rounded-md px-2.5 py-1 font-medium transition ${!compact ? "bg-surface text-ink shadow-xs" : "text-muted"}`}
-          >
-            Comfortable
-          </button>
+            <option value={20}>20 / hal</option>
+            <option value={50}>50 / hal</option>
+            <option value={100}>100 / hal</option>
+          </select>
+          <div className="inline-flex rounded-lg border border-line bg-subtle p-0.5 text-xs">
+            <button
+              type="button"
+              onClick={() => setCompact(true)}
+              className={`rounded-md px-2.5 py-1 font-medium transition ${compact ? "bg-surface text-ink shadow-xs" : "text-muted"}`}
+            >
+              Compact
+            </button>
+            <button
+              type="button"
+              onClick={() => setCompact(false)}
+              className={`rounded-md px-2.5 py-1 font-medium transition ${!compact ? "bg-surface text-ink shadow-xs" : "text-muted"}`}
+            >
+              Comfortable
+            </button>
+          </div>
         </div>
       </section>
 
@@ -566,7 +749,7 @@ export function PayrollDetailClient({
           <table className="table-stack w-full min-w-[940px] text-left max-md:min-w-0">
             <thead className="border-b border-line bg-subtle">
               <tr>
-                <th className="th-cell sticky left-0 z-10 bg-subtle">Karyawan</th>
+                <th className="th-cell md:sticky md:left-0 md:z-10 bg-subtle">Karyawan</th>
                 <th className="th-cell">Departemen</th>
                 <th className="th-cell text-center">Hadir / Lembur</th>
                 <th className="th-cell">Pajak</th>
@@ -583,11 +766,33 @@ export function PayrollDetailClient({
               ) : records.length === 0 ? (
                 <tr>
                   <td colSpan={9} className="table-stack-plain">
-                    <EmptyState
-                      icon={<IconWallet size={22} />}
-                      title="Belum ada hasil kalkulasi payroll"
-                      description="Klik tombol 'Hitung Gaji Batch' di kanan atas untuk menghitung gaji seluruh karyawan aktif pada periode ini."
-                    />
+                    {hasFilter ? (
+                      <EmptyState
+                        icon={<IconSearch size={22} />}
+                        title="Tidak ada karyawan yang cocok dengan filter"
+                        description="Ubah kata kunci pencarian atau pilih departemen lain."
+                        action={
+                          <button
+                            type="button"
+                            className="btn-secondary btn-sm"
+                            onClick={() => {
+                              setSearch("");
+                              setDebouncedSearch("");
+                              setDeptId("");
+                              setPage(1);
+                            }}
+                          >
+                            Reset Filter
+                          </button>
+                        }
+                      />
+                    ) : (
+                      <EmptyState
+                        icon={<IconWallet size={22} />}
+                        title="Belum ada hasil kalkulasi payroll"
+                        description="Klik tombol 'Hitung Gaji Batch' di kanan atas untuk menghitung gaji seluruh karyawan aktif pada periode ini."
+                      />
+                    )}
                   </td>
                 </tr>
               ) : (
@@ -597,9 +802,9 @@ export function PayrollDetailClient({
                     <tr
                       key={rec.id}
                       onClick={() => openDrawer(rec.id)}
-                      className="cursor-pointer transition-colors hover:bg-subtle/60"
+                      className="group cursor-pointer transition-colors hover:bg-subtle/60"
                     >
-                      <td className={`${pad} sticky left-0 z-[1] bg-surface`} data-label="Karyawan">
+                      <td className={`${pad} bg-surface transition-colors group-hover:bg-subtle/60 md:sticky md:left-0 md:z-[1]`} data-label="Karyawan">
                         <div className="flex items-center gap-2.5">
                           <Avatar name={rec.employee_snapshot.full_name} size="sm" />
                           <div className="min-w-0">
@@ -661,22 +866,21 @@ export function PayrollDetailClient({
             </tbody>
           </table>
         </div>
-        {total > perPage && (
-          <div className="border-t border-line px-4 py-3">
-            <Pagination
-              page={page}
-              pages={Math.max(1, Math.ceil(total / perPage))}
-              total={total}
-              onPrev={() => setPage((p) => Math.max(1, p - 1))}
-              onNext={() => setPage((p) => p + 1)}
-            />
-          </div>
+        {total > 0 && (
+          <Pagination
+            page={page}
+            pages={totalPages}
+            total={total}
+            label="karyawan"
+            onPrev={() => setPage((p) => Math.max(1, p - 1))}
+            onNext={() => setPage((p) => Math.min(totalPages, p + 1))}
+          />
         )}
       </section>
 
       {/* Side-Over Drawer Rincian Perhitungan Karyawan */}
       <Drawer
-        open={drawerRec !== null || drawerLoading}
+        open={drawerOpen}
         width="lg"
         eyebrow={drawerRec ? `${drawerRec.employee_snapshot.employee_code} · ${drawerRec.employee_snapshot.department_name}` : "Rincian"}
         title={drawerRec ? drawerRec.employee_snapshot.full_name : "Memuat rincian…"}
@@ -685,9 +889,9 @@ export function PayrollDetailClient({
             ? `${drawerRec.employee_snapshot.position_title} · PTKP ${drawerRec.employee_snapshot.ptkp_status} · Metode ${TAX_METHOD_LABEL[drawerRec.tax_method]}`
             : undefined
         }
-        onClose={() => setDrawerRec(null)}
+        onClose={closeDrawer}
         footer={
-          <button type="button" className="btn-secondary" onClick={() => setDrawerRec(null)}>
+          <button type="button" className="btn-secondary" onClick={closeDrawer}>
             Tutup
           </button>
         }
@@ -703,7 +907,8 @@ export function PayrollDetailClient({
             <div className="rounded-xl border border-emerald-200 bg-emerald-50/70 p-4">
               <div className="flex items-center justify-between gap-2">
                 <span className="text-xs font-semibold uppercase tracking-wide text-emerald-800">Take Home Pay</span>
-                <StatusBadge tone={drawerRec.is_locked ? "success" : "info"} dot>
+                <StatusBadge tone={drawerRec.is_locked ? "success" : "info"} dot={!drawerRec.is_locked}>
+                  {drawerRec.is_locked && <IconLock size={11} className="mr-1 inline-block" />}
                   {drawerRec.is_locked ? "Terkunci" : "Draf / Review"}
                 </StatusBadge>
               </div>
@@ -748,7 +953,7 @@ export function PayrollDetailClient({
                 <div className="flex items-center justify-between border-b border-line bg-subtle/60 px-3.5 py-2">
                   <span className="text-xs font-semibold text-ink">{grp.title}</span>
                   <span className="font-mono text-xs font-semibold tabular-nums text-ink">
-                    {grp.sign}
+                    {grp.sign && grp.total > 0 ? grp.sign : ""}
                     {formatIDR(grp.total)}
                   </span>
                 </div>
@@ -777,7 +982,7 @@ export function PayrollDetailClient({
         )}
       </Drawer>
 
-      {/* Modal Aksi: Verifikasi / Approve / Reject / Lock / Bank Export */}
+      {/* Modal Aksi: Recalculate / Verifikasi / Approve / Reject / Lock / Bank Export */}
       <Modal
         open={actionModal !== null}
         size="sm"
@@ -788,20 +993,24 @@ export function PayrollDetailClient({
             <IconDownload size={18} />
           ) : actionModal === "reject" ? (
             <IconXCircle size={18} />
+          ) : actionModal === "recalculate" ? (
+            <IconRefresh size={18} />
           ) : (
             <IconCheckCircle size={18} />
           )
         }
         title={
-          actionModal === "verify"
-            ? "Verifikasi Payroll (Finance)"
-            : actionModal === "approve"
-              ? "Setujui Payroll (Director)"
-              : actionModal === "reject"
-                ? "Kembalikan ke Revisi Finance"
-                : actionModal === "lock"
-                  ? "Kunci Permanen & Terbitkan Slip Gaji?"
-                  : "Export File Transfer Bank (CSV)"
+          actionModal === "recalculate"
+            ? "Hitung Ulang Payroll Periode Ini?"
+            : actionModal === "verify"
+              ? "Verifikasi Payroll (Finance)"
+              : actionModal === "approve"
+                ? "Setujui Payroll (Director)"
+                : actionModal === "reject"
+                  ? "Kembalikan ke Revisi Finance"
+                  : actionModal === "lock"
+                    ? "Kunci Permanen & Terbitkan Slip Gaji?"
+                    : "Export File Transfer Bank (CSV)"
         }
         description={
           period
@@ -817,25 +1026,40 @@ export function PayrollDetailClient({
             <button
               type="submit"
               form="period-action-form"
-              className={actionModal === "reject" ? "btn-danger" : actionModal === "lock" ? "btn-accent" : "btn-primary"}
+              className={
+                actionModal === "reject"
+                  ? "btn-danger"
+                  : actionModal === "lock"
+                    ? "btn-accent"
+                    : "btn-primary"
+              }
               disabled={busy}
             >
               {busy
                 ? "Memproses…"
-                : actionModal === "verify"
-                  ? "Tandai Terverifikasi"
-                  : actionModal === "approve"
-                    ? "Setujui Payroll"
-                    : actionModal === "reject"
-                      ? "Kembalikan ke Finance"
-                      : actionModal === "lock"
-                        ? "Ya, Kunci Permanen"
-                        : "Unduh CSV Bank"}
+                : actionModal === "recalculate"
+                  ? "Ya, Hitung Ulang"
+                  : actionModal === "verify"
+                    ? "Tandai Terverifikasi"
+                    : actionModal === "approve"
+                      ? "Setujui Payroll"
+                      : actionModal === "reject"
+                        ? "Kembalikan ke Finance"
+                        : actionModal === "lock"
+                          ? "Ya, Kunci Permanen"
+                          : "Unduh CSV Bank"}
             </button>
           </>
         }
       >
         <form id="period-action-form" onSubmit={submitAction} className="space-y-4">
+          {actionModal === "recalculate" && (
+            <Alert tone="warning" title={period?.status === "VERIFIED" ? "Status verifikasi akan direset" : "Timpa hasil kalkulasi sebelumnya"}>
+              {period?.status === "VERIFIED"
+                ? "Periode ini sudah diverifikasi oleh Finance. Menjalankan hitung ulang akan mereset status verifikasi sehingga Finance wajib memverifikasi ulang sebelum persetujuan Director."
+                : "Seluruh angka perhitungan payroll pada periode ini akan dihitung ulang berdasarkan data absensi, lembur, struktur gaji, dan adjustment terbaru."}
+            </Alert>
+          )}
           {actionModal === "lock" && (
             <Alert tone="warning" title="Tindakan permanen (Immutable)">
               Setelah dikunci, seluruh data payroll periode <strong>{period?.period_code}</strong> tidak dapat diubah atau dihapus di aplikasi maupun database. Koreksi di kemudian hari wajib dilakukan melalui Payroll Adjustment / Rapel pada periode berikutnya.
@@ -866,12 +1090,13 @@ export function PayrollDetailClient({
           {(actionModal === "verify" || actionModal === "approve" || actionModal === "reject") && (
             <div>
               <label className="label" htmlFor="act-notes">
-                {actionModal === "reject" ? "Catatan revisi (wajib) *" : "Catatan (opsional)"}
+                {actionModal === "reject" ? "Catatan revisi (wajib, min. 5 karakter) *" : "Catatan (opsional)"}
               </label>
               <textarea
                 id="act-notes"
                 rows={3}
                 required={actionModal === "reject"}
+                minLength={actionModal === "reject" ? 5 : undefined}
                 className="input"
                 placeholder={
                   actionModal === "reject"

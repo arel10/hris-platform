@@ -398,6 +398,22 @@ export const TAX_METHOD_LABEL: Record<TaxMethod, string> = {
   NET: "Net",
 };
 
+export function isPercentageCalcType(calcType: CalculationType | string): boolean {
+  return (
+    calcType === "PERCENTAGE_BASE" ||
+    calcType === "PERCENTAGE_GROSS" ||
+    calcType === "STATUTORY_BPJS"
+  );
+}
+
+export function formatComponentRate(amount: number, calcType: CalculationType | string): string {
+  if (isPercentageCalcType(calcType)) {
+    const val = Number.isFinite(amount) ? amount : 0;
+    return `${Number(val.toFixed(4))}%`;
+  }
+  return formatIDR(amount);
+}
+
 const IDR_FMT = new Intl.NumberFormat("id-ID", {
   style: "currency",
   currency: "IDR",
@@ -405,13 +421,16 @@ const IDR_FMT = new Intl.NumberFormat("id-ID", {
 });
 
 export function formatIDR(amount: number): string {
-  return IDR_FMT.format(Math.round(amount || 0));
+  if (!Number.isFinite(amount)) return IDR_FMT.format(0);
+  const rounded = Math.round(amount);
+  return IDR_FMT.format(rounded === 0 ? 0 : rounded);
 }
 
 export function formatCompactIDR(amount: number): string {
-  const abs = Math.abs(amount || 0);
-  const sign = amount < 0 ? "-" : "";
-  if (abs >= 1_000_000_000) {
+  if (!Number.isFinite(amount)) return formatIDR(0);
+  const abs = Math.abs(amount);
+  const sign = amount < 0 && abs >= 0.5 ? "-" : "";
+  if (abs >= 999_950_000) {
     return `${sign}Rp ${(abs / 1_000_000_000).toFixed(2).replace(".", ",")} M`;
   }
   if (abs >= 1_000_000) {

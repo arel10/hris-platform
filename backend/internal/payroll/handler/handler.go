@@ -35,6 +35,13 @@ func (h *Handler) Register(mux *http.ServeMux) {
 		}
 		return hd
 	}
+	heavyWith := func(perm string, f http.HandlerFunc) http.Handler {
+		hd := with(perm, f)
+		if h.heavyLimit != nil {
+			hd = httpx.RateLimitByIP(h.heavyLimit)(hd)
+		}
+		return hd
+	}
 
 	// Master komponen gaji & struktur gaji individu
 	mux.Handle("GET /payroll/components", onlyAuth(h.listComponents))
@@ -64,7 +71,7 @@ func (h *Handler) Register(mux *http.ServeMux) {
 	// Slip gaji (Employee SELF / Finance & Admin ALL)
 	mux.Handle("GET /payroll/payslips", with("payslip.read", h.listPayslips))
 	mux.Handle("GET /payroll/payslips/{id}", with("payslip.read", h.getPayslipDetail))
-	mux.Handle("GET /payroll/payslips/{id}/download", with("payslip.read", h.downloadPayslip))
+	mux.Handle("GET /payroll/payslips/{id}/download", heavyWith("payslip.read", h.downloadPayslip))
 }
 
 func (h *Handler) deny(w http.ResponseWriter, r *http.Request, perm string) {

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"hash/fnv"
+	"log/slog"
 	"strings"
 	"sync"
 	"time"
@@ -15,6 +16,7 @@ import (
 	"hris/internal/audit"
 	"hris/internal/httpx"
 	"hris/internal/payroll/domain"
+	"hris/internal/rbac"
 	"hris/internal/storage"
 )
 
@@ -94,6 +96,7 @@ func (s *Service) CreateComponent(ctx context.Context, actor uuid.UUID, in domai
 		return tx.LogAudit(ctx, audit.Entry{
 			ActorUserID: &actor, Action: "PAYROLL_COMPONENT_CREATED",
 			EntityType: "PAYROLL_COMPONENT", EntityID: &created.ID,
+			Severity: audit.SeverityHigh,
 			NewValues: map[string]any{
 				"code": created.Code, "name": created.Name,
 				"category": created.Category, "calculation_type": created.CalculationType,
@@ -127,6 +130,13 @@ func (s *Service) UpdateComponent(ctx context.Context, actor, id uuid.UUID, in d
 			in.Category = old.Category
 			in.CalculationType = old.CalculationType
 		}
+		if in.IsActive == nil {
+			act := old.IsActive
+			in.IsActive = &act
+		}
+		if in.SortOrder == 0 {
+			in.SortOrder = old.SortOrder
+		}
 		updated, err = tx.UpdateComponent(ctx, id, in)
 		if err != nil {
 			return mapErr(err, "")
@@ -134,6 +144,7 @@ func (s *Service) UpdateComponent(ctx context.Context, actor, id uuid.UUID, in d
 		return tx.LogAudit(ctx, audit.Entry{
 			ActorUserID: &actor, Action: "PAYROLL_COMPONENT_UPDATED",
 			EntityType: "PAYROLL_COMPONENT", EntityID: &updated.ID,
+			Severity: audit.SeverityHigh,
 			OldValues: map[string]any{
 				"name": old.Name, "default_value": old.DefaultValue,
 				"cap_amount": old.CapAmount, "is_active": old.IsActive,
@@ -151,22 +162,51 @@ func (s *Service) UpdateComponent(ctx context.Context, actor, id uuid.UUID, in d
 
 // --- Struktur Gaji Individu (Effective Dating) ---
 
-func (s *Service) ListSalarySummaries(ctx context.Context, search string, departmentID *uuid.UUID) ([]domain.SalaryStructureSummary, error) {
+func (s *Service) ListSalarySummaries(ctx context.Context, scope rbac.ResolvedScope, search string, departmentID *uuid.UUID, includeRecentResigned bool) ([]domain.SalaryStructureSummary, error) {
 	if len(search) > 100 {
 		search = search[:100]
 	}
-	return s.repo.ListSalarySummaries(ctx, search, departmentID)
-}
-
-func (s *Service) GetEmployeeStructure(ctx context.Context, employeeID uuid.UUID) (*domain.EmployeeStructureResponse, error) {
-	res, err := s.repo.GetEmployeeStructure(ctx, employeeID)
+	out, err := s.repo.ListSalarySummaries(ctx, scope, search, departmentID, includeRecentResigned)
 	if err != nil {
 		return nil, mapErr(err, "")
+	}
+	return out, nil
+}
+
+func (s *Service) GetEmployeeStructure(ctx context.Context, actor *rbac.Principal, scope rbac.ResolvedScope, employeeID uuid.UUID) (*domain.EmployeeStructureResponse, error) {
+	res, err := s.repo.GetEmployeeStructure(ctx, scope, employeeID)
+	if err != nil {
+		return nil, mapErr(err, "")
+	}
+	if actor != nil {
+		sev := audit.SeverityInfo
+		if actor.EmployeeID == nil || *actor.EmployeeID != employeeID {
+			sev = audit.SeverityHigh
+		}
+		if err := s.repo.LogAudit(ctx, audit.Entry{
+			ActorUserID: &actor.UserID, Action: "SALARY_STRUCTURE_READ",
+			EntityType: "EMPLOYEE_SALARY", EntityID: &employeeID,
+			Severity: sev,
+			NewValues: map[string]any{
+				"employee_code": res.EmployeeCode,
+				"employee_name": res.FullName,
+			},
+		}); err != nil {
+			slog.Error("gagal mencatat audit SALARY_STRUCTURE_READ", "err", err)
+		}
 	}
 	return res, nil
 }
 
-func (s *Service) UpdateEmployeeStructure(ctx context.Context, actor, employeeID uuid.UUID, in domain.UpdateSalaryStructureInput) (*domain.EmployeeStructureResponse, error) {
+func (s *Service) UpdateEmployeeStructure(ctx context.Context, actor *rbac.Principal, employeeID uuid.UUID, in domain.UpdateSalaryStructureInput) (*domain.EmployeeStructureResponse, error) {
+	if actor == nil {
+		return nil, httpx.ErrForbidden
+	}
+	// Anti-Self-Enrichment SoD: Finance/pengguna karyawan tidak boleh mengubah struktur gajinya sendiri (kecuali system.manage).
+	if actor.EmployeeID != nil && *actor.EmployeeID == employeeID && !actor.Can("system.manage") {
+		return nil, mapErr(domain.ErrSelfModification, "")
+	}
+
 	in.EffectiveStartDate = strings.TrimSpace(in.EffectiveStartDate)
 	in.Notes = strings.TrimSpace(in.Notes)
 	if in.EffectiveStartDate == "" {
@@ -191,19 +231,19 @@ func (s *Service) UpdateEmployeeStructure(ctx context.Context, actor, employeeID
 
 	var updated *domain.EmployeeStructureResponse
 	err := s.repo.WithTx(ctx, func(tx domain.Repository) error {
-		before, err := tx.GetEmployeeStructure(ctx, employeeID)
+		before, err := tx.GetEmployeeStructure(ctx, rbac.ResolvedScope{Type: rbac.ScopeAll}, employeeID)
 		if err != nil {
 			return mapErr(err, "")
 		}
-		if err := tx.ReplaceEmployeeStructure(ctx, employeeID, actor, in); err != nil {
+		if err := tx.ReplaceEmployeeStructure(ctx, employeeID, actor.UserID, in); err != nil {
 			return mapErr(err, "")
 		}
-		updated, err = tx.GetEmployeeStructure(ctx, employeeID)
+		updated, err = tx.GetEmployeeStructure(ctx, rbac.ResolvedScope{Type: rbac.ScopeAll}, employeeID)
 		if err != nil {
 			return err
 		}
 		return tx.LogAudit(ctx, audit.Entry{
-			ActorUserID: &actor, Action: "SALARY_STRUCTURE_UPDATED",
+			ActorUserID: &actor.UserID, Action: "SALARY_STRUCTURE_UPDATED",
 			EntityType: "EMPLOYEE_SALARY", EntityID: &employeeID,
 			Severity: audit.SeverityHigh,
 			OldValues: map[string]any{
@@ -225,17 +265,25 @@ func (s *Service) UpdateEmployeeStructure(ctx context.Context, actor, employeeID
 
 // --- Adjustments / Rapel ---
 
-func (s *Service) ListAdjustments(ctx context.Context, periodID *uuid.UUID, status string) ([]domain.PayrollAdjustment, error) {
-	return s.repo.ListAdjustments(ctx, periodID, status)
+func (s *Service) ListAdjustments(ctx context.Context, periodID *uuid.UUID, status string, page httpx.PageRequest) ([]domain.PayrollAdjustment, int, error) {
+	return s.repo.ListAdjustments(ctx, periodID, status, page)
 }
 
-func (s *Service) CreateAdjustment(ctx context.Context, actor uuid.UUID, in domain.AdjustmentInput) (*domain.PayrollAdjustment, error) {
+func (s *Service) CreateAdjustment(ctx context.Context, actor *rbac.Principal, in domain.AdjustmentInput) (*domain.PayrollAdjustment, error) {
+	if actor == nil {
+		return nil, httpx.ErrForbidden
+	}
 	if d := domain.ValidateAdjustmentInput(&in); len(d) > 0 {
 		return nil, httpx.Validation(d...)
 	}
+	// Anti-Self-Enrichment SoD: tidak boleh membuat rapel/potongan untuk diri sendiri (kecuali system.manage).
+	if actor.EmployeeID != nil && *actor.EmployeeID == in.EmployeeID && !actor.Can("system.manage") {
+		return nil, mapErr(domain.ErrSelfModification, "")
+	}
+
 	var created *domain.PayrollAdjustment
 	err := s.repo.WithTx(ctx, func(tx domain.Repository) error {
-		if _, err := tx.GetEmployeeStructure(ctx, in.EmployeeID); err != nil {
+		if _, err := tx.GetEmployeeStructure(ctx, rbac.ResolvedScope{Type: rbac.ScopeAll}, in.EmployeeID); err != nil {
 			return mapErr(err, "")
 		}
 		if in.ReferencePeriodID != nil {
@@ -252,17 +300,17 @@ func (s *Service) CreateAdjustment(ctx context.Context, actor uuid.UUID, in doma
 			if err != nil {
 				return mapErr(err, "")
 			}
-			if appP.Status == domain.PeriodLocked || appP.Status == domain.PeriodApproved {
-				return httpx.Validation(httpx.Detail{Field: "applied_period_id", Issue: "Periode target sudah disetujui/terkunci; pilih periode DRAFT/CALCULATED"})
+			if appP.Status != domain.PeriodDraft && appP.Status != domain.PeriodCalculated {
+				return httpx.Validation(httpx.Detail{Field: "applied_period_id", Issue: "Periode target sudah diverifikasi/disetujui/terkunci; pilih periode DRAFT atau CALCULATED"})
 			}
 		}
 		var err error
-		created, err = tx.CreateAdjustment(ctx, actor, in)
+		created, err = tx.CreateAdjustment(ctx, actor.UserID, in)
 		if err != nil {
 			return mapErr(err, "")
 		}
 		return tx.LogAudit(ctx, audit.Entry{
-			ActorUserID: &actor, Action: "PAYROLL_ADJUSTMENT_CREATED",
+			ActorUserID: &actor.UserID, Action: "PAYROLL_ADJUSTMENT_CREATED",
 			EntityType: "PAYROLL_ADJUSTMENT", EntityID: &created.ID,
 			Severity: audit.SeverityHigh,
 			NewValues: map[string]any{
@@ -287,6 +335,7 @@ func (s *Service) CancelAdjustment(ctx context.Context, actor, id uuid.UUID) (*d
 		return tx.LogAudit(ctx, audit.Entry{
 			ActorUserID: &actor, Action: "PAYROLL_ADJUSTMENT_CANCELLED",
 			EntityType: "PAYROLL_ADJUSTMENT", EntityID: &updated.ID,
+			Severity:  audit.SeverityHigh,
 			NewValues: map[string]any{"employee_name": updated.EmployeeName, "amount": updated.Amount},
 		})
 	})
@@ -328,6 +377,14 @@ func mapErr(err error, dupMsg string) error {
 		return httpx.NewError(409, "INVALID_TRANSITION", err.Error())
 	case errors.Is(err, domain.ErrSelfApproval):
 		return httpx.NewError(403, "SELF_APPROVAL_FORBIDDEN", err.Error())
+	case errors.Is(err, domain.ErrSelfModification):
+		return httpx.NewError(403, "SELF_APPROVAL_FORBIDDEN", err.Error())
+	case errors.Is(err, domain.ErrInvalidReference):
+		return httpx.NewError(400, "INVALID_REFERENCE", err.Error())
+	case errors.Is(err, domain.ErrBackdateForbidden):
+		return httpx.Validation(httpx.Detail{Field: "effective_start_date", Issue: err.Error()})
+	case errors.Is(err, domain.ErrAdjustmentChanged):
+		return httpx.NewError(409, "ADJUSTMENT_CHANGED", err.Error())
 	case errors.Is(err, domain.ErrEmptyPeriod):
 		return httpx.NewError(400, "EMPTY_PERIOD", err.Error())
 	default:

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"fmt"
+	"log/slog"
 	"strconv"
 	"strings"
 	"time"
@@ -53,26 +54,36 @@ func (s *Service) Dashboard(ctx context.Context, p *rbac.Principal) (*domain.Das
 	if p.EmployeeID != nil {
 		if empCard, err := s.repo.EmployeeDashboard(ctx, *p.EmployeeID, todayISO, now.Year()); err == nil {
 			res.Employee = empCard
+		} else {
+			slog.Error("gagal memuat dashboard karyawan", "employee_id", *p.EmployeeID, "err", err)
 		}
 	}
 	if p.EmployeeID != nil && (p.ScopeFor("attendance.read") == rbac.ScopeDirectReports || p.Can("leave.approve.manager")) {
 		if mgrCard, err := s.repo.ManagerDashboard(ctx, *p.EmployeeID, todayISO); err == nil {
 			res.Manager = mgrCard
+		} else {
+			slog.Error("gagal memuat dashboard manajer", "employee_id", *p.EmployeeID, "err", err)
 		}
 	}
 	if p.ScopeFor("report.hr") == rbac.ScopeAll || p.Can("employee.create") {
 		if hrCard, err := s.repo.HRDashboard(ctx, todayISO); err == nil {
 			res.HR = hrCard
+		} else {
+			slog.Error("gagal memuat dashboard HR", "err", err)
 		}
 	}
 	if p.ScopeFor("payroll.read") == rbac.ScopeAll || p.ScopeFor("report.payroll") == rbac.ScopeAll {
 		if payCard, err := s.repo.PayrollDashboard(ctx); err == nil {
 			res.Payroll = payCard
+		} else {
+			slog.Error("gagal memuat dashboard payroll", "err", err)
 		}
 	}
 	if p.ScopeFor("report.hr") == rbac.ScopeAll && p.ScopeFor("report.payroll") == rbac.ScopeAll {
 		if dirCard, err := s.repo.DirectorDashboard(ctx, now); err == nil {
 			res.Director = dirCard
+		} else {
+			slog.Error("gagal memuat dashboard direktur", "err", err)
 		}
 	}
 	return res, nil
@@ -182,11 +193,13 @@ func (s *Service) ExportHRReport(ctx context.Context, actor uuid.UUID, scope rba
 		}
 	}
 
-	_ = s.repo.LogAudit(ctx, audit.Entry{
+	if err := s.repo.LogAudit(ctx, audit.Entry{
 		ActorUserID: &actor, Action: "HR_REPORT_EXPORTED",
 		EntityType: "REPORT", Severity: audit.SeverityInfo,
 		NewValues: map[string]any{"year": rep.Year, "format": format},
-	})
+	}); err != nil {
+		slog.Error("gagal mencatat audit HR_REPORT_EXPORTED", "err", err)
+	}
 	return &out, nil
 }
 
@@ -229,7 +242,7 @@ func (s *Service) ExportPayrollReport(ctx context.Context, actor uuid.UUID, year
 		data, err := pdfdoc.RenderLandscape(pdfdoc.Report{
 			Category:  "LAPORAN STRATEGIS PAYROLL",
 			Title:     fmt.Sprintf("Rekapitulasi Biaya Payroll, BPJS & PPh 21 Tahun %d", rep.Year),
-			Subtitle:  fmt.Sprintf("%d periode terhitung/terkunci", rep.PeriodCount),
+			Subtitle:  fmt.Sprintf("%d periode disetujui/terkunci", rep.PeriodCount),
 			MetaRight: fmt.Sprintf("Tahun %d", rep.Year),
 			KPIs: []pdfdoc.KPI{
 				{Label: "Total Bruto", Value: pdfdoc.FormatIDR(rep.TotalGross), Tone: pdfdoc.ToneInfo},
@@ -295,11 +308,13 @@ func (s *Service) ExportPayrollReport(ctx context.Context, actor uuid.UUID, year
 		}
 	}
 
-	_ = s.repo.LogAudit(ctx, audit.Entry{
+	if err := s.repo.LogAudit(ctx, audit.Entry{
 		ActorUserID: &actor, Action: "PAYROLL_REPORT_EXPORTED",
 		EntityType: "REPORT", Severity: audit.SeverityHigh,
 		NewValues: map[string]any{"year": rep.Year, "format": format},
-	})
+	}); err != nil {
+		slog.Error("gagal mencatat audit PAYROLL_REPORT_EXPORTED", "err", err)
+	}
 	return &out, nil
 }
 

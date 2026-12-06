@@ -70,4 +70,46 @@ func TestTerbilangAndRenderPayslip(t *testing.T) {
 	if len(data) < 1000 || !bytes.HasPrefix(data, []byte("%PDF-")) {
 		t.Fatalf("PDF slip gaji tidak valid: len=%d", len(data))
 	}
+
+	// Uji deterministik SHA-256 & multi-halaman (> 25 item + Terbilang panjang)
+	manyEarnings := make([]pdfdoc.PayslipItem, 0, 26)
+	for range 26 {
+		manyEarnings = append(manyEarnings, pdfdoc.PayslipItem{Name: "Komponen Tunjangan Tambahan", Amount: 1_000_000})
+	}
+	multiSpec := pdfdoc.Payslip{
+		PayslipNumber:   "PAY/202612/EMP00099",
+		PeriodLabel:     "Desember 2026",
+		PeriodCode:      "2026-12",
+		CutoffRange:     "21 Nov 2026 - 20 Des 2026",
+		PaymentDate:     "25 Des 2026",
+		EmployeeName:    "Siti Rahmawati",
+		EmployeeCode:    "EMP00099",
+		DepartmentName:  "Engineering",
+		PositionTitle:   "Principal Engineer",
+		EmploymentType:  "PERMANENT",
+		PTKPStatus:      "K/3",
+		TaxMethod:       "GROSS_UP",
+		BankMasked:      "BCA **** 9911",
+		WorkingDays:     21,
+		PresentDays:     21,
+		Earnings:        manyEarnings,
+		Deductions:      []pdfdoc.PayslipItem{{Name: "PPh 21", Amount: 5_000_000}},
+		CompanyItems:    []pdfdoc.PayslipItem{{Name: "BPJS Kesehatan (4%)", Amount: 480_000}},
+		TotalEarnings:   999_876_543_210,
+		TotalDeductions: 5_000_000,
+		NetTakeHomePay:  999_871_543_210,
+		VerificationRef: "deadbeef1234",
+		PrintedAt:       time.Date(2026, 12, 25, 9, 0, 0, 0, time.UTC),
+	}
+	pdf1, err := pdfdoc.RenderPayslip(multiSpec)
+	if err != nil {
+		t.Fatalf("RenderPayslip multi-page 1: %v", err)
+	}
+	pdf2, err := pdfdoc.RenderPayslip(multiSpec)
+	if err != nil {
+		t.Fatalf("RenderPayslip multi-page 2: %v", err)
+	}
+	if !bytes.Equal(pdf1, pdf2) {
+		t.Fatalf("RenderPayslip dengan PrintedAt sama harus 100%% deterministik (byte-for-byte identical)")
+	}
 }

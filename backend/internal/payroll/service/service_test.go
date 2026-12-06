@@ -169,10 +169,10 @@ func (f *fakeRepo) CreateComponent(context.Context, domain.ComponentInput) (*dom
 func (f *fakeRepo) UpdateComponent(context.Context, uuid.UUID, domain.ComponentInput) (*domain.PayrollComponent, error) {
 	return nil, nil
 }
-func (f *fakeRepo) ListSalarySummaries(context.Context, string, *uuid.UUID) ([]domain.SalaryStructureSummary, error) {
+func (f *fakeRepo) ListSalarySummaries(context.Context, rbac.ResolvedScope, string, *uuid.UUID, bool) ([]domain.SalaryStructureSummary, error) {
 	return nil, nil
 }
-func (f *fakeRepo) GetEmployeeStructure(context.Context, uuid.UUID) (*domain.EmployeeStructureResponse, error) {
+func (f *fakeRepo) GetEmployeeStructure(context.Context, rbac.ResolvedScope, uuid.UUID) (*domain.EmployeeStructureResponse, error) {
 	return nil, domain.ErrNotFound
 }
 func (f *fakeRepo) ReplaceEmployeeStructure(context.Context, uuid.UUID, uuid.UUID, domain.UpdateSalaryStructureInput) error {
@@ -193,10 +193,16 @@ func (f *fakeRepo) GetPreviousPeriod(context.Context, string) (*domain.PayrollPe
 func (f *fakeRepo) CreatePeriod(context.Context, uuid.UUID, domain.CreatePeriodInput) (*domain.PayrollPeriod, error) {
 	return nil, nil
 }
-func (f *fakeRepo) SetPeriodCalculating(context.Context, uuid.UUID) error             { return nil }
+func (f *fakeRepo) SetPeriodCalculating(context.Context, uuid.UUID, time.Time) error { return nil }
+func (f *fakeRepo) RecoverStaleCalculatingPeriods(context.Context, time.Time) (int64, error) {
+	return 0, nil
+}
 func (f *fakeRepo) SetPeriodCalculationFailed(context.Context, uuid.UUID, string) error { return nil }
 func (f *fakeRepo) FinalizePeriodCalculation(context.Context, uuid.UUID, []domain.PayrollRecord) (*domain.PayrollPeriod, error) {
 	return f.period, nil
+}
+func (f *fakeRepo) ListShortfallEmployeeCodes(context.Context, uuid.UUID) ([]string, error) {
+	return nil, nil
 }
 func (f *fakeRepo) UpdatePeriodVerified(_ context.Context, _ uuid.UUID, verifier uuid.UUID, _ string) (*domain.PayrollPeriod, error) {
 	f.period.Status = domain.PeriodVerified
@@ -217,7 +223,7 @@ func (f *fakeRepo) UpdatePeriodRejectedToCalculated(_ context.Context, _ uuid.UU
 	cp := *f.period
 	return &cp, nil
 }
-func (f *fakeRepo) LockPeriodAndInsertPayslips(_ context.Context, _ uuid.UUID, locker uuid.UUID, slips []domain.Payslip, _ []uuid.UUID) (*domain.PayrollPeriod, error) {
+func (f *fakeRepo) LockPeriodAndInsertPayslips(_ context.Context, _ uuid.UUID, locker uuid.UUID, _ *uuid.UUID, slips []domain.Payslip) (*domain.PayrollPeriod, int, error) {
 	f.period.Status = domain.PeriodLocked
 	f.period.LockedBy = &locker
 	for _, sl := range slips {
@@ -225,7 +231,7 @@ func (f *fakeRepo) LockPeriodAndInsertPayslips(_ context.Context, _ uuid.UUID, l
 		f.slips[cp.ID] = &cp
 	}
 	cp := *f.period
-	return &cp, nil
+	return &cp, 0, nil
 }
 func (f *fakeRepo) GetDefaultWorkDays(context.Context) ([]int16, error)                  { return []int16{1, 2, 3, 4, 5}, nil }
 func (f *fakeRepo) ListHolidayDatesBetween(context.Context, string, string) (map[string]bool, error) { return nil, nil }
@@ -256,8 +262,8 @@ func (f *fakeRepo) GetRecordDetail(context.Context, uuid.UUID, uuid.UUID) (*doma
 func (f *fakeRepo) ListBankTransferRows(context.Context, uuid.UUID) ([]domain.BankTransferRow, error) {
 	return nil, nil
 }
-func (f *fakeRepo) ListPayslips(context.Context, rbac.ResolvedScope, domain.PayslipFilter) ([]domain.Payslip, error) {
-	return nil, nil
+func (f *fakeRepo) ListPayslips(context.Context, rbac.ResolvedScope, domain.PayslipFilter, httpx.PageRequest) ([]domain.Payslip, int, error) {
+	return nil, 0, nil
 }
 func (f *fakeRepo) GetPayslipByID(_ context.Context, scope rbac.ResolvedScope, id uuid.UUID) (*domain.Payslip, error) {
 	sl, ok := f.slips[id]
@@ -269,8 +275,8 @@ func (f *fakeRepo) GetPayslipByID(_ context.Context, scope rbac.ResolvedScope, i
 	}
 	return sl, nil
 }
-func (f *fakeRepo) ListAdjustments(context.Context, *uuid.UUID, string) ([]domain.PayrollAdjustment, error) {
-	return nil, nil
+func (f *fakeRepo) ListAdjustments(context.Context, *uuid.UUID, string, httpx.PageRequest) ([]domain.PayrollAdjustment, int, error) {
+	return nil, 0, nil
 }
 func (f *fakeRepo) CreateAdjustment(context.Context, uuid.UUID, domain.AdjustmentInput) (*domain.PayrollAdjustment, error) {
 	return nil, nil
@@ -347,8 +353,177 @@ func TestPeriodWorkflowSegregationOfDutiesAndIDOR(t *testing.T) {
 	for id := range repo.slips {
 		slipID = id
 	}
-	_, err = svc.GetPayslipDetail(context.Background(), rbac.ResolvedScope{Type: rbac.ScopeSelf, EmployeeID: &otherEmpID}, slipID)
+	_, err = svc.GetPayslipDetail(context.Background(), otherEmpID, rbac.ResolvedScope{Type: rbac.ScopeSelf, EmployeeID: &otherEmpID}, slipID)
 	if !errors.As(err, &apiErr) || apiErr.Status != 403 {
 		t.Fatalf("IDOR slip gaji harus 403, dapat %v", err)
+	}
+
+	// 7. Anti-Self-Enrichment SoD: Finance tidak boleh mengubah gaji / membuat adjustment untuk dirinya sendiri
+	finEmpID := uuid.New()
+	finSelfP := &rbac.Principal{UserID: finUID, RoleCode: "FINANCE", EmployeeID: &finEmpID}
+	_, err = svc.UpdateEmployeeStructure(context.Background(), finSelfP, finEmpID, domain.UpdateSalaryStructureInput{
+		EffectiveStartDate: "2026-12-01",
+		Items:              []domain.SalaryComponentItemInput{{ComponentID: uuid.New(), AmountOrRate: 20_000_000}},
+	})
+	if apiErr, ok := errors.AsType[*httpx.APIError](err); !ok || apiErr.Status != 403 || apiErr.Code != "SELF_APPROVAL_FORBIDDEN" {
+		t.Fatalf("anti-self-enrichment UpdateEmployeeStructure harus 403 SELF_APPROVAL_FORBIDDEN, dapat %v", err)
+	}
+	_, err = svc.CreateAdjustment(context.Background(), finSelfP, domain.AdjustmentInput{
+		EmployeeID:     finEmpID,
+		AdjustmentType: domain.AdjAddition,
+		Amount:         500_000,
+		Reason:         "Uji coba rapel diri sendiri",
+	})
+	if apiErr, ok := errors.AsType[*httpx.APIError](err); !ok || apiErr.Status != 403 || apiErr.Code != "SELF_APPROVAL_FORBIDDEN" {
+		t.Fatalf("anti-self-enrichment CreateAdjustment harus 403 SELF_APPROVAL_FORBIDDEN, dapat %v", err)
+	}
+}
+
+func TestPhase4HardeningTaxAndCalculator(t *testing.T) {
+	// 1. Typo lapisan terCatC PP 58/2023: K/3 pada 110.200.000 wajib 25% (bukan 24%!)
+	_, catC, rateC := domain.CalculateMonthlyTER("K/3", 110_200_000)
+	if catC != "C" || rateC != 25.0 {
+		t.Fatalf("TER C 110.2jt = (%s, %.2f%%), want (C, 25.00%%)", catC, rateC)
+	}
+
+	// 2. Dukungan PTKP HB/0..HB/3 sesuai PMK 101/2016 & PP 58/2023
+	if got := domain.TERCategory("HB/2"); got != "B" {
+		t.Fatalf("TERCategory(HB/2) = %s, want B", got)
+	}
+	if got := domain.PTKPAnnual("HB/2"); got != 63_000_000 {
+		t.Fatalf("PTKPAnnual(HB/2) = %d, want 63000000", got)
+	}
+	if got := domain.TERCategory("HB/3"); got != "B" {
+		t.Fatalf("TERCategory(HB/3) = %s, want B", got)
+	}
+	if got := domain.PTKPAnnual("HB/3"); got != 67_500_000 {
+		t.Fatalf("PTKPAnnual(HB/3) = %d, want 67500000", got)
+	}
+
+	// 3. Exact analytical GROSS_UP solver pada cliff batas lapisan TER (termasuk 242.640.001 & 938.000.001)
+	for _, tc := range []struct {
+		ptkp string
+		base int64
+	}{
+		{"TK/0", 10_000_000},
+		{"TK/0", 242_640_001},
+		{"TK/0", 938_000_001},
+		{"K/1", 100_000_000},
+		{"K/3", 110_200_000},
+	} {
+		res := domain.ComputePPh21(tc.ptkp, domain.TaxMethodGrossUp, tc.base, 0, false, domain.PriorYearTaxSummary{})
+		checkTax, _, _ := domain.CalculateMonthlyTER(tc.ptkp, tc.base+res.TaxAllowance)
+		if res.TaxAllowance != res.TaxAmount || checkTax != res.TaxAmount {
+			t.Fatalf("GROSS_UP (%s, %d) tidak eksak: TaxAllowance=%d TaxAmount=%d TER(base+T)=%d",
+				tc.ptkp, tc.base, res.TaxAllowance, res.TaxAmount, checkTax)
+		}
+	}
+
+	// 4. Rekonsiliasi Pasal 17 masa pajak terakhir:
+	//    a) Joiner Desember (LockedMonths == 0) wajib pakai Pasal 17 (bruto 20jt -> netto 19.5jt < PTKP 54jt -> PPh = 0, bukan TER 9%)
+	decJoin := domain.ComputePPh21("TK/0", domain.TaxMethodGross, 20_000_000, 0, true, domain.PriorYearTaxSummary{})
+	if decJoin.TaxAmount != 0 {
+		t.Fatalf("Joiner Desember bruto 20jt harus PPh 21 = 0 (Pasal 17), dapat %d (%s)", decJoin.TaxAmount, decJoin.Note)
+	}
+	//    b) Lebih Bayar (PMK 168/2023 Pasal 21(1)): sudah potong 3jt Jan-Nov, setahun terutang 2.82jt -> refund -180.000
+	overpaid := domain.ComputePPh21("TK/0", domain.TaxMethodGross, 10_000_000, 300_000, true, domain.PriorYearTaxSummary{
+		LockedMonths:    11,
+		TotalTaxable:    110_000_000,
+		TotalPensionEmp: 3_300_000,
+		TotalPPh21Paid:  3_000_000,
+	})
+	if overpaid.TaxAmount != -180_000 {
+		t.Fatalf("Lebih bayar PPh 21 harus -180000, dapat %d", overpaid.TaxAmount)
+	}
+	//    c) GROSS_UP masa pajak terakhir (Pasal 17) binary search eksak (terutang 11.46jt - sudah potong 8jt = +3.46jt -> gross-up)
+	decGU := domain.ComputePPh21("TK/0", domain.TaxMethodGrossUp, 15_000_000, 300_000, true, domain.PriorYearTaxSummary{
+		LockedMonths:    11,
+		TotalTaxable:    165_000_000,
+		TotalPensionEmp: 3_300_000,
+		TotalPPh21Paid:  8_000_000,
+	})
+	annCheck := domain.CalculatePasal17Annual("TK/0", 165_000_000+15_000_000+decGU.TaxAllowance, 3_600_000, 12) - 8_000_000
+	if decGU.TaxAllowance <= 0 || decGU.TaxAllowance != decGU.TaxAmount || annCheck != decGU.TaxAmount {
+		t.Fatalf("GROSS_UP Pasal 17 tidak eksak: allow=%d tax=%d check=%d", decGU.TaxAllowance, decGU.TaxAmount, annCheck)
+	}
+
+	// 5. PP 35/2021 lantai 75% lembur + non-compounding PERCENTAGE_GROSS + PPH21_REFUND untuk resignee tengah tahun
+	basicID, mealID, otID, pg1ID, pg2ID, pphID := uuid.New(), uuid.New(), uuid.New(), uuid.New(), uuid.New(), uuid.New()
+	resignDate := "2026-06-15"
+	master := []domain.PayrollComponent{
+		{ID: basicID, Code: "BASIC_SALARY", Name: "Gaji Pokok", Category: domain.CatEarning, CalculationType: domain.CalcFixed, IsFixedWage: true, IsTaxable: true, IsActive: true, SortOrder: 10},
+		{ID: mealID, Code: "ALLOW_MEAL", Name: "Tunjangan Makan", Category: domain.CatEarning, CalculationType: domain.CalcAttendanceBased, IsFixedWage: false, IsTaxable: true, IsActive: true, SortOrder: 30},
+		{ID: otID, Code: "OVERTIME_PP35", Name: "Lembur PP 35", Category: domain.CatEarning, CalculationType: domain.CalcOvertimePP35, IsTaxable: true, IsActive: true, SortOrder: 50},
+		{ID: pg1ID, Code: "BONUS_PCT_1", Name: "Insentif 1", Category: domain.CatEarning, CalculationType: domain.CalcPercentageGross, IsTaxable: true, IsActive: true, SortOrder: 60},
+		{ID: pg2ID, Code: "BONUS_PCT_2", Name: "Insentif 2", Category: domain.CatEarning, CalculationType: domain.CalcPercentageGross, IsTaxable: true, IsActive: true, SortOrder: 61},
+		{ID: pphID, Code: "PPH21", Name: "PPh 21", Category: domain.CatDeduction, CalculationType: domain.CalcStatutoryPPh21, IsActive: true, SortOrder: 150},
+	}
+	// Upah tetap = 5jt, tunjangan makan 20 * 150rb = 3jt -> total 8jt -> 75% = 6jt > 5jt (lantai 75% aktif!)
+	out := domain.CalculateEmployeePayroll(domain.EmployeeCalcInput{
+		Snapshot: domain.EmployeeSnapshot{
+			EmployeeID: uuid.New(), EmployeeCode: "EMP00099", FullName: "Resign Mid-Year",
+			JoinDate: "2025-01-01", ResignDate: &resignDate, PTKPStatus: "TK/0", TaxMethod: domain.TaxMethodGross,
+		},
+		SalaryItems: []domain.ActiveSalaryComponent{
+			{ComponentID: basicID, ComponentCode: "BASIC_SALARY", AmountOrRate: 5_000_000},
+			{ComponentID: mealID, ComponentCode: "ALLOW_MEAL", AmountOrRate: 150_000},
+			{ComponentID: pg1ID, ComponentCode: "BONUS_PCT_1", AmountOrRate: 5.0},
+			{ComponentID: pg2ID, ComponentCode: "BONUS_PCT_2", AmountOrRate: 5.0},
+		},
+		MasterComponents: master,
+		AttendanceStart:  time.Date(2026, 5, 21, 0, 0, 0, 0, time.UTC),
+		AttendanceEnd:    time.Date(2026, 6, 20, 0, 0, 0, 0, time.UTC),
+		PeriodCode:       "2026-06",
+		WorkDays:         []int16{1, 2, 3, 4, 5},
+		PresentDays:      20,
+		OvertimeHours:    2.0,
+		PriorYearTax: domain.PriorYearTaxSummary{
+			LockedMonths:   5,
+			TotalTaxable:   40_000_000,
+			TotalPPh21Paid: 1_000_000, // Lebih bayar karena total setahun 6 bln < PTKP 54jt
+		},
+	})
+	byCode := map[string]int64{}
+	for _, it := range out.Items {
+		byCode[it.ComponentCode] = it.Amount
+	}
+	if wantOT := domain.OvertimePP35Rupiah(6_000_000, 2.0); byCode["OVERTIME_PP35"] != wantOT {
+		t.Fatalf("Lembur lantai 75%% PP 35/2021 = %d, want %d", byCode["OVERTIME_PP35"], wantOT)
+	}
+	if byCode["BONUS_PCT_1"] != byCode["BONUS_PCT_2"] {
+		t.Fatalf("PERCENTAGE_GROSS tidak boleh compounding: pct1=%d pct2=%d", byCode["BONUS_PCT_1"], byCode["BONUS_PCT_2"])
+	}
+	if byCode["PPH21_REFUND"] != 1_000_000 {
+		t.Fatalf("Resignee tengah tahun wajib mendapat refund Lebih Bayar PPh 21 = 1000000, dapat %d (pph=%d)", byCode["PPH21_REFUND"], out.PPh21Amount)
+	}
+	if out.GrossEarnings-out.TotalDeductions != out.NetTakeHomePay {
+		t.Fatalf("Keseimbangan akuntansi gagal saat refund PPh 21: %d - %d != %d", out.GrossEarnings, out.TotalDeductions, out.NetTakeHomePay)
+	}
+
+	// 6. Guard 0 hari kerja aktif (resign pada hari Sabtu tgl 23 Mei, cut-off 23 Mei - 20 Jun -> 0 hari kerja aktif)
+	satResign := "2026-05-23"
+	bpjsEmpID := uuid.New()
+	bpjsCompID := uuid.New()
+	outZero := domain.CalculateEmployeePayroll(domain.EmployeeCalcInput{
+		Snapshot: domain.EmployeeSnapshot{
+			EmployeeID: uuid.New(), EmployeeCode: "EMP00100", FullName: "Zero Active Workdays",
+			JoinDate: "2025-01-01", ResignDate: &satResign, PTKPStatus: "TK/0", TaxMethod: domain.TaxMethodGross,
+		},
+		SalaryItems: []domain.ActiveSalaryComponent{
+			{ComponentID: basicID, ComponentCode: "BASIC_SALARY", AmountOrRate: 10_000_000},
+		},
+		MasterComponents: []domain.PayrollComponent{
+			{ID: basicID, Code: "BASIC_SALARY", Name: "Gaji Pokok", Category: domain.CatEarning, CalculationType: domain.CalcFixed, IsFixedWage: true, IsTaxable: true, IsActive: true, SortOrder: 10},
+			{ID: bpjsEmpID, Code: "BPJS_KES_EMP", Name: "BPJS Kes Kary", Category: domain.CatDeduction, CalculationType: domain.CalcStatutoryBPJS, DefaultValue: 1.0, IsActive: true, SortOrder: 120},
+			{ID: bpjsCompID, Code: "BPJS_KES_COMP", Name: "BPJS Kes Pers", Category: domain.CatCompanyContribution, CalculationType: domain.CalcStatutoryBPJS, DefaultValue: 4.0, IsTaxable: true, IsActive: true, SortOrder: 210},
+		},
+		AttendanceStart: time.Date(2026, 5, 23, 0, 0, 0, 0, time.UTC), // Sabtu
+		AttendanceEnd:   time.Date(2026, 6, 20, 0, 0, 0, 0, time.UTC),
+		PeriodCode:      "2026-06",
+		WorkDays:        []int16{1, 2, 3, 4, 5},
+	})
+	if outZero.TotalDeductions != 0 || outZero.TotalCompanyContributions != 0 {
+		t.Fatalf("Karyawan 0 hari kerja aktif tidak boleh kena ghost BPJS: ded=%d comp=%d",
+			outZero.TotalDeductions, outZero.TotalCompanyContributions)
 	}
 }

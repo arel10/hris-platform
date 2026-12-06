@@ -125,8 +125,8 @@ function AuditDetailBody({
               </thead>
               <tbody className="divide-y divide-line">
                 {allKeys.map((k) => {
-                  const before = formatVal(oldRec?.[k]);
-                  const after = formatVal(newRec?.[k]);
+                  const before = formatVal(oldRec?.[k], k);
+                  const after = formatVal(newRec?.[k], k);
                   const changed = before !== after;
                   return (
                     <tr key={k} className={changed ? "bg-surface" : "bg-canvas/40"}>
@@ -167,7 +167,7 @@ function AuditDetailBody({
             <table className="w-full text-left text-[13px]">
               <tbody className="divide-y divide-line">
                 {allKeys.map((k) => {
-                  const val = formatVal((newRec ?? oldRec)?.[k]);
+                  const val = formatVal((newRec ?? oldRec)?.[k], k);
                   return (
                     <tr key={k}>
                       <td className="w-2/5 bg-subtle/60 px-3.5 py-2.5 font-medium text-muted">

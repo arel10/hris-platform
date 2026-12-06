@@ -52,8 +52,18 @@ func seedPayrollDemo(
 
 	finUID := userIDByEmail["finance@ranah.id"]
 	dirUID := userIDByEmail["direktur@ranah.id"]
+	adminUID := userIDByEmail["admin@ranah.id"]
 	if finUID == uuid.Nil || dirUID == uuid.Nil {
 		return stats, nil
+	}
+	seedActorUID := adminUID
+	if seedActorUID == uuid.Nil {
+		seedActorUID = dirUID
+	}
+	seedActor := &rbac.Principal{
+		UserID:   seedActorUID,
+		RoleCode: "SUPER_ADMIN",
+		Perms:    map[string]rbac.Scope{"system.manage": rbac.ScopeAll},
 	}
 
 	repo := prepo.NewPostgres(pool, audit.NewLogger())
@@ -101,7 +111,7 @@ func seedPayrollDemo(
 		addItem("ALLOW_MEAL", sp.meal)
 		addItem("ALLOW_TRANSPORT", sp.trans)
 
-		if _, err := svc.UpdateEmployeeStructure(ctx, finUID, empID, pdomain.UpdateSalaryStructureInput{
+		if _, err := svc.UpdateEmployeeStructure(ctx, seedActor, empID, pdomain.UpdateSalaryStructureInput{
 			EffectiveStartDate: effStart,
 			Notes:              "Struktur gaji awal (seed demo)",
 			Items:              items,

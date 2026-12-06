@@ -39,5 +39,7 @@ type AuditFilter struct {
 	To                     *time.Time
 	ExcludeSecurityDomains bool
 	ExcludeEmployeePII     bool
+	ExcludePayrollDomains  bool
+	ExcludeHRDomains       bool
 	EmployeeScope          *rbac.ResolvedScope
 }

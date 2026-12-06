@@ -168,7 +168,12 @@ export function EmployeeDetailClient({
   const tabs: { key: Tab; label: string; show: boolean; icon: React.ReactNode }[] = [
     { key: "profile", label: "Profil", show: true, icon: <IconUser size={15} /> },
     { key: "employments", label: "Pekerjaan & Kontrak", show: true, icon: <IconBriefcase size={15} /> },
-    { key: "bank_tax", label: "Rekening & Pajak", show: canReadBankTax, icon: <IconWallet size={15} /> },
+    {
+      key: "bank_tax",
+      label: canReadSalary ? "Gaji, Bank & Pajak" : "Rekening & Pajak",
+      show: canReadBankTax,
+      icon: <IconWallet size={15} />,
+    },
     { key: "documents", label: "Dokumen", show: canReadDocs, icon: <IconFileText size={15} /> },
   ];
   const currentEmployment = emp.employment;

@@ -124,16 +124,37 @@ func (r *Postgres) CreatePeriod(ctx context.Context, actor uuid.UUID, in domain.
 	return r.GetPeriodByID(ctx, id)
 }
 
-func (r *Postgres) SetPeriodCalculating(ctx context.Context, id uuid.UUID) error {
-	_, err := r.q.Exec(ctx, `
+func (r *Postgres) SetPeriodCalculating(ctx context.Context, id uuid.UUID, staleBefore time.Time) error {
+	tag, err := r.q.Exec(ctx, `
 		UPDATE payroll_periods
 		SET status = 'CALCULATING', calculation_error = '',
 		    verified_by = NULL, verified_at = NULL, approved_by = NULL, approved_at = NULL, updated_at = NOW()
-		WHERE id = $1 AND status IN ('DRAFT','CALCULATED','VERIFIED')`, id)
+		WHERE id = $1
+		  AND (status IN ('DRAFT','CALCULATED','VERIFIED') OR (status = 'CALCULATING' AND updated_at < $2))`,
+		id, staleBefore)
 	if isImmutableViolation(err) {
 		return domain.ErrPeriodLocked
 	}
-	return err
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() == 0 {
+		return domain.ErrInvalidTransition
+	}
+	return nil
+}
+
+func (r *Postgres) RecoverStaleCalculatingPeriods(ctx context.Context, staleBefore time.Time) (int64, error) {
+	tag, err := r.q.Exec(ctx, `
+		UPDATE payroll_periods
+		SET status = 'DRAFT',
+		    calculation_error = 'Kalkulasi sebelumnya terhenti karena restart server. Silakan jalankan hitung ulang.',
+		    updated_at = NOW()
+		WHERE status = 'CALCULATING' AND updated_at < $1`, staleBefore)
+	if err != nil {
+		return 0, err
+	}
+	return tag.RowsAffected(), nil
 }
 
 func (r *Postgres) SetPeriodCalculationFailed(ctx context.Context, id uuid.UUID, errMsg string) error {
@@ -145,7 +166,23 @@ func (r *Postgres) SetPeriodCalculationFailed(ctx context.Context, id uuid.UUID,
 }
 
 func (r *Postgres) FinalizePeriodCalculation(ctx context.Context, periodID uuid.UUID, records []domain.PayrollRecord) (*domain.PayrollPeriod, error) {
-	// Hapus hasil kalkulasi lama pada periode belum terkunci lalu tulis hasil baru secara atomik.
+	// Kunci baris periode & pastikan masih berstatus CALCULATING sebelum menimpa hasil kalkulasi.
+	var curStatus string
+	err := r.q.QueryRow(ctx, `SELECT status FROM payroll_periods WHERE id = $1 FOR UPDATE`, periodID).Scan(&curStatus)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, domain.ErrNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	if curStatus == domain.PeriodLocked {
+		return nil, domain.ErrPeriodLocked
+	}
+	if curStatus != domain.PeriodCalculating {
+		return nil, domain.ErrInvalidTransition
+	}
+
+	// Hapus hasil kalkulasi lama pada periode belum terkunci lalu tulis hasil baru secara atomik via pgx.Batch.
 	if _, err := r.q.Exec(ctx, `DELETE FROM payroll_records WHERE payroll_period_id = $1`, periodID); err != nil {
 		if isImmutableViolation(err) {
 			return nil, domain.ErrPeriodLocked
@@ -154,6 +191,9 @@ func (r *Postgres) FinalizePeriodCalculation(ctx context.Context, periodID uuid.
 	}
 
 	var totGross, totDed, totNet, totCompany int64
+	recBatch := &pgx.Batch{}
+	itemBatch := &pgx.Batch{}
+
 	for i := range records {
 		rec := &records[i]
 		if rec.ID == uuid.Nil {
@@ -167,7 +207,7 @@ func (r *Postgres) FinalizePeriodCalculation(ctx context.Context, periodID uuid.
 		if err != nil {
 			return nil, err
 		}
-		_, err = r.q.Exec(ctx, `
+		recBatch.Queue(`
 			INSERT INTO payroll_records (
 				id, payroll_period_id, employee_id, employee_snapshot,
 				working_days, present_days, paid_leave_days, unpaid_leave_days, absent_days, late_minutes,
@@ -183,9 +223,6 @@ func (r *Postgres) FinalizePeriodCalculation(ctx context.Context, periodID uuid.
 			rec.GrossEarnings, rec.TaxableGross, rec.TotalDeductions, rec.TotalCompanyContributions,
 			rec.PPh21Amount, rec.TaxAllowance, rec.TaxMethod, rec.NetTakeHomePay,
 		)
-		if err != nil {
-			return nil, err
-		}
 
 		for j := range rec.Items {
 			it := &rec.Items[j]
@@ -193,14 +230,11 @@ func (r *Postgres) FinalizePeriodCalculation(ctx context.Context, periodID uuid.
 			if err != nil {
 				return nil, err
 			}
-			_, err = r.q.Exec(ctx, `
+			itemBatch.Queue(`
 				INSERT INTO payroll_record_items
-					(id, payroll_record_id, component_id, component_code, component_name, category, amount, formula_note, sort_order)
-				VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)`,
-				itemID, rec.ID, it.ComponentID, it.ComponentCode, it.ComponentName, it.Category, it.Amount, it.FormulaNote, it.SortOrder)
-			if err != nil {
-				return nil, err
-			}
+					(id, payroll_record_id, component_id, adjustment_id, component_code, component_name, category, amount, formula_note, sort_order)
+				VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)`,
+				itemID, rec.ID, it.ComponentID, it.AdjustmentID, it.ComponentCode, it.ComponentName, it.Category, it.Amount, it.FormulaNote, it.SortOrder)
 		}
 
 		totGross += rec.GrossEarnings
@@ -209,17 +243,66 @@ func (r *Postgres) FinalizePeriodCalculation(ctx context.Context, periodID uuid.
 		totCompany += rec.GrossEarnings + rec.TotalCompanyContributions
 	}
 
-	_, err := r.q.Exec(ctx, `
+	if recBatch.Len() > 0 {
+		br := r.q.SendBatch(ctx, recBatch)
+		for range recBatch.Len() {
+			if _, err := br.Exec(); err != nil {
+				_ = br.Close()
+				return nil, err
+			}
+		}
+		if err := br.Close(); err != nil {
+			return nil, err
+		}
+	}
+	if itemBatch.Len() > 0 {
+		br := r.q.SendBatch(ctx, itemBatch)
+		for range itemBatch.Len() {
+			if _, err := br.Exec(); err != nil {
+				_ = br.Close()
+				return nil, err
+			}
+		}
+		if err := br.Close(); err != nil {
+			return nil, err
+		}
+	}
+
+	tag, err := r.q.Exec(ctx, `
 		UPDATE payroll_periods
 		SET status = 'CALCULATED', calculation_error = '',
 		    total_employees = $2, total_gross = $3, total_deductions = $4,
 		    total_net = $5, total_company_cost = $6, updated_at = NOW()
-		WHERE id = $1`,
+		WHERE id = $1 AND status = 'CALCULATING'`,
 		periodID, len(records), totGross, totDed, totNet, totCompany)
 	if err != nil {
 		return nil, err
 	}
+	if tag.RowsAffected() == 0 {
+		return nil, domain.ErrInvalidTransition
+	}
 	return r.GetPeriodByID(ctx, periodID)
+}
+
+func (r *Postgres) ListShortfallEmployeeCodes(ctx context.Context, periodID uuid.UUID) ([]string, error) {
+	rows, err := r.q.Query(ctx, `
+		SELECT COALESCE(NULLIF(employee_snapshot->>'employee_code', ''), employee_id::text)
+		FROM payroll_records
+		WHERE payroll_period_id = $1 AND total_deductions > gross_earnings
+		ORDER BY 1 ASC`, periodID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := make([]string, 0)
+	for rows.Next() {
+		var code string
+		if err := rows.Scan(&code); err != nil {
+			return nil, err
+		}
+		out = append(out, code)
+	}
+	return out, rows.Err()
 }
 
 func (r *Postgres) UpdatePeriodVerified(ctx context.Context, id, verifier uuid.UUID, notes string) (*domain.PayrollPeriod, error) {
@@ -268,54 +351,130 @@ func (r *Postgres) UpdatePeriodRejectedToCalculated(ctx context.Context, id uuid
 	return r.GetPeriodByID(ctx, id)
 }
 
-func (r *Postgres) LockPeriodAndInsertPayslips(ctx context.Context, id, locker uuid.UUID, slips []domain.Payslip, appliedAdjIDs []uuid.UUID) (*domain.PayrollPeriod, error) {
+func (r *Postgres) LockPeriodAndInsertPayslips(ctx context.Context, id, locker uuid.UUID, approver *uuid.UUID, slips []domain.Payslip) (*domain.PayrollPeriod, int, error) {
 	// 1. Kunci seluruh payroll_records dalam periode ini terlebih dahulu (sebelum periode menjadi LOCKED).
 	if _, err := r.q.Exec(ctx, `
 		UPDATE payroll_records SET is_locked = true, updated_at = NOW()
 		WHERE payroll_period_id = $1 AND is_locked = false`, id); err != nil {
-		return nil, err
+		return nil, 0, err
 	}
-	// 2. Sisipkan seluruh dokumen payslips.
+
+	// 2. Sisipkan seluruh dokumen payslips via pgx.Batch.
+	slipBatch := &pgx.Batch{}
 	for _, sl := range slips {
 		slipID := sl.ID
 		if slipID == uuid.Nil {
 			var err error
 			slipID, err = uuid.NewV7()
 			if err != nil {
-				return nil, err
+				return nil, 0, err
 			}
 		}
-		_, err := r.q.Exec(ctx, `
+		slipBatch.Queue(`
 			INSERT INTO payslips
 				(id, payroll_record_id, payroll_period_id, employee_id, payslip_number, pdf_storage_key, checksum_sha256, published_at)
 			VALUES ($1,$2,$3,$4,$5,$6,$7,$8)`,
 			slipID, sl.PayrollRecordID, id, sl.EmployeeID, sl.PayslipNumber, sl.PDFStorageKey, sl.ChecksumSHA256, sl.PublishedAt)
-		if err != nil {
-			return nil, err
+	}
+	if slipBatch.Len() > 0 {
+		br := r.q.SendBatch(ctx, slipBatch)
+		for range slipBatch.Len() {
+			if _, err := br.Exec(); err != nil {
+				_ = br.Close()
+				return nil, 0, err
+			}
+		}
+		if err := br.Close(); err != nil {
+			return nil, 0, err
 		}
 	}
-	// 3. Tandai seluruh payroll_adjustments terkait sebagai APPLIED pada periode ini.
-	if len(appliedAdjIDs) > 0 {
-		_, err := r.q.Exec(ctx, `
+
+	// 3. Ambil HANYA ID adjustment yang benar-benar terhitung di payroll_record_items periode ini,
+	//    kunci FOR UPDATE, verifikasi seluruhnya masih PENDING (anti double-pay / cancel race), lalu tandai APPLIED.
+	adjRows, err := r.q.Query(ctx, `
+		SELECT DISTINCT pri.adjustment_id
+		FROM payroll_record_items pri
+		JOIN payroll_records pr ON pr.id = pri.payroll_record_id
+		WHERE pr.payroll_period_id = $1 AND pri.adjustment_id IS NOT NULL`, id)
+	if err != nil {
+		return nil, 0, err
+	}
+	var linkedAdjIDs []uuid.UUID
+	for adjRows.Next() {
+		var aid uuid.UUID
+		if err := adjRows.Scan(&aid); err != nil {
+			adjRows.Close()
+			return nil, 0, err
+		}
+		linkedAdjIDs = append(linkedAdjIDs, aid)
+	}
+	adjRows.Close()
+	if err := adjRows.Err(); err != nil {
+		return nil, 0, err
+	}
+
+	closedAdj := 0
+	if len(linkedAdjIDs) > 0 {
+		lrows, err := r.q.Query(ctx, `
+			SELECT id, status
+			FROM payroll_adjustments
+			WHERE id = ANY($1)
+			FOR UPDATE`, linkedAdjIDs)
+		if err != nil {
+			return nil, 0, err
+		}
+		lockedCount := 0
+		for lrows.Next() {
+			var aid uuid.UUID
+			var st string
+			if err := lrows.Scan(&aid, &st); err != nil {
+				lrows.Close()
+				return nil, 0, err
+			}
+			lockedCount++
+			if st != domain.AdjPending {
+				lrows.Close()
+				return nil, 0, domain.ErrAdjustmentChanged
+			}
+		}
+		lrows.Close()
+		if err := lrows.Err(); err != nil {
+			return nil, 0, err
+		}
+		if lockedCount != len(linkedAdjIDs) {
+			return nil, 0, domain.ErrAdjustmentChanged
+		}
+
+		approvedBy := locker
+		if approver != nil && *approver != uuid.Nil {
+			approvedBy = *approver
+		}
+		tagAdj, err := r.q.Exec(ctx, `
 			UPDATE payroll_adjustments
 			SET status = 'APPLIED', applied_period_id = $1, approved_by = $2, updated_at = NOW()
-			WHERE id = ANY($3) AND status = 'PENDING'`, id, locker, appliedAdjIDs)
+			WHERE id = ANY($3) AND status = 'PENDING'`, id, approvedBy, linkedAdjIDs)
 		if err != nil {
-			return nil, err
+			return nil, 0, err
 		}
+		if int(tagAdj.RowsAffected()) != len(linkedAdjIDs) {
+			return nil, 0, domain.ErrAdjustmentChanged
+		}
+		closedAdj = int(tagAdj.RowsAffected())
 	}
+
 	// 4. Kunci periode secara permanen (trigger DB akan memblokir seluruh mutasi setelah ini).
 	tag, err := r.q.Exec(ctx, `
 		UPDATE payroll_periods
 		SET status = 'LOCKED', locked_by = $2, locked_at = NOW(), updated_at = NOW()
 		WHERE id = $1 AND status = 'APPROVED'`, id, locker)
 	if err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 	if tag.RowsAffected() == 0 {
-		return nil, domain.ErrInvalidTransition
+		return nil, 0, domain.ErrInvalidTransition
 	}
-	return r.GetPeriodByID(ctx, id)
+	lockedPeriod, err := r.GetPeriodByID(ctx, id)
+	return lockedPeriod, closedAdj, err
 }
 
 // --- Batch Data Queries (Bebas N+1) ---
@@ -459,11 +618,10 @@ func (r *Postgres) AggregatePeriodMetrics(ctx context.Context, attStart, attEnd 
 	lrows, err := r.q.Query(ctx, `
 		SELECT lr.employee_id, lt.is_paid, lr.day_portion,
 		       to_char(lr.start_date, 'YYYY-MM-DD'),
-		       to_char(lr.end_date, 'YYYY-MM-DD'),
-		       lr.total_working_days::float8
+		       to_char(lr.end_date, 'YYYY-MM-DD')
 		FROM leave_requests lr
 		JOIN leave_types lt ON lt.id = lr.leave_type_id
-		WHERE lr.status = 'APPROVED'
+		WHERE lr.status IN ('APPROVED', 'CANCEL_REQUESTED')
 		  AND lr.start_date <= $2::date
 		  AND lr.end_date >= $1::date`, attStart, attEnd)
 	if err != nil {
@@ -473,26 +631,22 @@ func (r *Postgres) AggregatePeriodMetrics(ctx context.Context, attStart, attEnd 
 		var empID uuid.UUID
 		var isPaid bool
 		var portion, lsStr, leStr string
-		var totalDays float64
-		if err := lrows.Scan(&empID, &isPaid, &portion, &lsStr, &leStr, &totalDays); err != nil {
+		if err := lrows.Scan(&empID, &isPaid, &portion, &lsStr, &leStr); err != nil {
 			lrows.Close()
 			return nil, err
 		}
-		days := totalDays
-		// Bila rentang cuti melewati batas cut-off, hitung hanya hari kerja yang jatuh di dalam periode ini.
-		if lsStr < attStart || leStr > attEnd {
-			ls, _ := time.Parse("2006-01-02", lsStr)
-			le, _ := time.Parse("2006-01-02", leStr)
-			if ls.Before(stDate) {
-				ls = stDate
-			}
-			if le.After(enDate) {
-				le = enDate
-			}
-			days = float64(countWorkDaysLocal(ls, le, workDays, holidays))
-			if portion != "FULL" && days > 0 {
-				days = 0.5
-			}
+		// Selalu hitung hari kerja efektif di dalam irisan cut-off (menghindari over-count cuti kalender seperti MATERNITY).
+		ls, _ := time.Parse("2006-01-02", lsStr)
+		le, _ := time.Parse("2006-01-02", leStr)
+		if ls.Before(stDate) {
+			ls = stDate
+		}
+		if le.After(enDate) {
+			le = enDate
+		}
+		days := float64(countWorkDaysLocal(ls, le, workDays, holidays))
+		if portion != "FULL" && days > 0 {
+			days = 0.5
 		}
 		m := out[empID]
 		if isPaid {
@@ -696,7 +850,7 @@ func (r *Postgres) ListAllRecordsWithItems(ctx context.Context, periodID uuid.UU
 	}
 
 	irows, err := r.q.Query(ctx, `
-		SELECT pri.id, pri.payroll_record_id, pri.component_id, pri.component_code, pri.component_name,
+		SELECT pri.id, pri.payroll_record_id, pri.component_id, pri.adjustment_id, pri.component_code, pri.component_name,
 		       pri.category, ROUND(pri.amount)::bigint, pri.formula_note, pri.sort_order
 		FROM payroll_record_items pri
 		JOIN payroll_records pr ON pr.id = pri.payroll_record_id
@@ -709,7 +863,7 @@ func (r *Postgres) ListAllRecordsWithItems(ctx context.Context, periodID uuid.UU
 	for irows.Next() {
 		var it domain.PayrollRecordItem
 		if err := irows.Scan(
-			&it.ID, &it.PayrollRecordID, &it.ComponentID, &it.ComponentCode, &it.ComponentName,
+			&it.ID, &it.PayrollRecordID, &it.ComponentID, &it.AdjustmentID, &it.ComponentCode, &it.ComponentName,
 			&it.Category, &it.Amount, &it.FormulaNote, &it.SortOrder,
 		); err != nil {
 			return nil, err
@@ -738,7 +892,7 @@ func (r *Postgres) GetRecordDetail(ctx context.Context, periodID, recordID uuid.
 
 func (r *Postgres) listItemsForRecord(ctx context.Context, recordID uuid.UUID) ([]domain.PayrollRecordItem, error) {
 	rows, err := r.q.Query(ctx, `
-		SELECT id, payroll_record_id, component_id, component_code, component_name,
+		SELECT id, payroll_record_id, component_id, adjustment_id, component_code, component_name,
 		       category, ROUND(amount)::bigint, formula_note, sort_order
 		FROM payroll_record_items
 		WHERE payroll_record_id = $1
@@ -751,7 +905,7 @@ func (r *Postgres) listItemsForRecord(ctx context.Context, recordID uuid.UUID) (
 	for rows.Next() {
 		var it domain.PayrollRecordItem
 		if err := rows.Scan(
-			&it.ID, &it.PayrollRecordID, &it.ComponentID, &it.ComponentCode, &it.ComponentName,
+			&it.ID, &it.PayrollRecordID, &it.ComponentID, &it.AdjustmentID, &it.ComponentCode, &it.ComponentName,
 			&it.Category, &it.Amount, &it.FormulaNote, &it.SortOrder,
 		); err != nil {
 			return nil, err
@@ -768,11 +922,15 @@ func (r *Postgres) ListBankTransferRows(ctx context.Context, periodID uuid.UUID)
 		       COALESCE(pr.employee_snapshot->>'full_name', e.full_name),
 		       COALESCE(pr.employee_snapshot->>'email', u.email, ''),
 		       COALESCE(pr.employee_snapshot->>'department_name', ''),
-		       COALESCE(ba.bank_name, pr.employee_snapshot->>'bank_name', ''),
-		       COALESCE(ba.bank_code, pr.employee_snapshot->>'bank_code', ''),
-		       COALESCE(ba.account_holder_name, pr.employee_snapshot->>'account_holder_name', e.full_name),
+		       COALESCE(ba.bank_name, ''),
+		       COALESCE(ba.bank_code, ''),
+		       COALESCE(ba.account_holder_name, ''),
 		       ba.account_number_enc,
-		       COALESCE(ba.account_number_last4, pr.employee_snapshot->>'account_number_last4', ''),
+		       COALESCE(ba.account_number_last4, ''),
+		       COALESCE(pr.employee_snapshot->>'bank_name', ''),
+		       COALESCE(pr.employee_snapshot->>'bank_code', ''),
+		       COALESCE(pr.employee_snapshot->>'account_holder_name', ''),
+		       COALESCE(pr.employee_snapshot->>'account_number_last4', ''),
 		       ROUND(pr.net_take_home_pay)::bigint
 		FROM payroll_records pr
 		JOIN employees e ON e.id = pr.employee_id
@@ -790,6 +948,7 @@ func (r *Postgres) ListBankTransferRows(ctx context.Context, periodID uuid.UUID)
 		if err := rows.Scan(
 			&b.EmployeeID, &b.EmployeeCode, &b.FullName, &b.Email, &b.DepartmentName,
 			&b.BankName, &b.BankCode, &b.AccountHolderName, &b.AccountNumberEnc, &b.AccountLast4,
+			&b.SnapshotBankName, &b.SnapshotBankCode, &b.SnapshotAccountHolder, &b.SnapshotAccountLast4,
 			&b.NetTakeHomePay,
 		); err != nil {
 			return nil, err

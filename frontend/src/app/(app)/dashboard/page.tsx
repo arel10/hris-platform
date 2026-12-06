@@ -14,6 +14,7 @@ import {
   IconFileText,
   IconKey,
   IconShield,
+  IconSliders,
   IconUser,
   IconUsers,
   IconWallet,
@@ -53,6 +54,14 @@ export default async function DashboardPage() {
       tag: "Payroll",
       icon: IconWallet,
       show: scopeOf(me, "payroll.read") === "ALL",
+    },
+    {
+      href: "/payroll/components",
+      title: "Komponen & Struktur Gaji",
+      desc: "Kelola master komponen pendapatan/BPJS, struktur gaji efektif tiap karyawan, dan adjustment / rapel.",
+      tag: "Payroll",
+      icon: IconSliders,
+      show: can(me, "payroll.config") || can(me, "payroll.manage") || can(me, "payroll.read"),
     },
     {
       href: "/payroll/payslips",
@@ -225,7 +234,7 @@ export default async function DashboardPage() {
       </section>
 
       {/* Live Role-Based KPI & Tren */}
-      <DashboardLivePanel />
+      <DashboardLivePanel canApprovePayroll={scopeOf(me, "payroll.approve") === "ALL"} />
 
       {/* Quick links */}
       {quickLinks.length > 0 && (

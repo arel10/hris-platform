@@ -13,6 +13,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"hris/internal/audit"
+	"hris/internal/httpx"
 	"hris/internal/rbac"
 	"hris/internal/report/domain"
 )
@@ -97,7 +98,7 @@ func (r *Postgres) ManagerDashboard(ctx context.Context, managerEmpID uuid.UUID,
 			SELECT e.id
 			FROM employees e
 			JOIN employee_employments ee ON ee.employee_id = e.id AND ee.is_current
-			WHERE ee.manager_id = $1 AND e.employment_status IN ('ACTIVE','PROBATION')
+			WHERE ee.manager_id = $1 AND e.employment_status IN ('ACTIVE','PROBATION','ON_LEAVE')
 		)
 		SELECT
 			(SELECT COUNT(*)::int FROM team),
@@ -160,7 +161,8 @@ func (r *Postgres) PayrollDashboard(ctx context.Context) (*domain.PayrollDashboa
 		var prevNet int64
 		if err2 := r.pool.QueryRow(ctx, `
 			SELECT ROUND(total_net)::bigint FROM payroll_periods
-			WHERE period_code < $1 AND total_net > 0 ORDER BY period_code DESC LIMIT 1`, act.PeriodCode).Scan(&prevNet); err2 == nil && prevNet > 0 && act.TotalNet > 0 {
+			WHERE period_code < $1 AND status IN ('APPROVED','LOCKED') AND total_net > 0
+			ORDER BY period_code DESC LIMIT 1`, act.PeriodCode).Scan(&prevNet); err2 == nil && prevNet > 0 && act.TotalNet > 0 {
 			v := math.Round((float64(act.TotalNet-prevNet)/float64(prevNet))*10000) / 100
 			out.VarianceNetPct = &v
 		}
@@ -242,11 +244,48 @@ func (r *Postgres) HRReport(ctx context.Context, scope rbac.ResolvedScope, year 
 		MonthlyMovement:   make([]domain.MonthlyMovementPoint, 0, 12),
 	}
 
-	empCond := "1=1"
+	// Fail-closed RBAC scope resolver untuk seluruh query Laporan HR (termasuk subquery keterlambatan & cuti).
+	var empCond, deptWhere, lateScopeCond, leaveScopeCond, expWhere string
 	args := []any{year}
-	if scope.Type == rbac.ScopeDirectReports && scope.EmployeeID != nil {
+	monthStart := time.Date(today.Year(), today.Month(), 1, 0, 0, 0, 0, time.UTC).Format("2006-01-02")
+	monthEnd := time.Date(today.Year(), today.Month()+1, 0, 0, 0, 0, 0, time.UTC).Format("2006-01-02")
+	deptArgs := []any{year, monthStart, monthEnd}
+	todayISO := today.Format("2006-01-02")
+	expArgs := []any{todayISO}
+
+	switch scope.Type {
+	case rbac.ScopeAll:
+		empCond = "1=1"
+		deptWhere = "1=1"
+		lateScopeCond = "1=1"
+		leaveScopeCond = "1=1"
+		expWhere = "1=1"
+	case rbac.ScopeDirectReports:
+		if scope.EmployeeID == nil {
+			return nil, httpx.ErrForbidden
+		}
 		empCond = "ee.manager_id = $2"
 		args = append(args, *scope.EmployeeID)
+		deptWhere = "ee.manager_id = $4"
+		lateScopeCond = "ee2.manager_id = $4"
+		leaveScopeCond = "ee3.manager_id = $4"
+		deptArgs = append(deptArgs, *scope.EmployeeID)
+		expWhere = "ee.manager_id = $2"
+		expArgs = append(expArgs, *scope.EmployeeID)
+	case rbac.ScopeDepartment:
+		if scope.DepartmentID == nil {
+			return nil, httpx.ErrForbidden
+		}
+		empCond = "ee.department_id = $2"
+		args = append(args, *scope.DepartmentID)
+		deptWhere = "ee.department_id = $4"
+		lateScopeCond = "ee2.department_id = $4"
+		leaveScopeCond = "ee3.department_id = $4"
+		deptArgs = append(deptArgs, *scope.DepartmentID)
+		expWhere = "ee.department_id = $2"
+		expArgs = append(expArgs, *scope.DepartmentID)
+	default:
+		return nil, httpx.ErrForbidden
 	}
 
 	// KPI ringkasan
@@ -269,15 +308,7 @@ func (r *Postgres) HRReport(ctx context.Context, scope rbac.ResolvedScope, year 
 		out.TurnoverRatePct = math.Round((float64(out.ExitedThisYear)/avgHC)*1000) / 10
 	}
 
-	// Statistik per departemen (termasuk keterlambatan bulan ini & hari cuti tahun ini)
-	monthStart := time.Date(today.Year(), today.Month(), 1, 0, 0, 0, 0, time.UTC).Format("2006-01-02")
-	monthEnd := time.Date(today.Year(), today.Month()+1, 0, 0, 0, 0, 0, time.UTC).Format("2006-01-02")
-	deptArgs := []any{year, monthStart, monthEnd}
-	deptWhere := "1=1"
-	if scope.Type == rbac.ScopeDirectReports && scope.EmployeeID != nil {
-		deptWhere = "ee.manager_id = $4"
-		deptArgs = append(deptArgs, *scope.EmployeeID)
-	}
+	// Statistik per departemen (termasuk keterlambatan bulan ini & hari cuti tahun ini dengan filter scope konsisten)
 	drows, err := r.pool.Query(ctx, fmt.Sprintf(`
 		SELECT d.id, d.name,
 		       COUNT(e.id) FILTER (WHERE e.employment_status IN ('ACTIVE','PROBATION','ON_LEAVE'))::int,
@@ -286,13 +317,13 @@ func (r *Postgres) HRReport(ctx context.Context, scope rbac.ResolvedScope, year 
 		       COALESCE((
 		           SELECT COUNT(*)::int FROM attendance_records ar
 		           JOIN employee_employments ee2 ON ee2.employee_id = ar.employee_id AND ee2.is_current
-		           WHERE ee2.department_id = d.id AND ar.status = 'LATE'
+		           WHERE ee2.department_id = d.id AND %s AND ar.status = 'LATE'
 		             AND ar.attendance_date BETWEEN $2::date AND $3::date
 		       ), 0),
 		       COALESCE((
 		           SELECT SUM(lr.total_working_days)::float8 FROM leave_requests lr
 		           JOIN employee_employments ee3 ON ee3.employee_id = lr.employee_id AND ee3.is_current
-		           WHERE ee3.department_id = d.id AND lr.status = 'APPROVED'
+		           WHERE ee3.department_id = d.id AND %s AND lr.status = 'APPROVED'
 		             AND EXTRACT(YEAR FROM lr.start_date)::int = $1
 		       ), 0)
 		FROM departments d
@@ -301,7 +332,7 @@ func (r *Postgres) HRReport(ctx context.Context, scope rbac.ResolvedScope, year 
 		WHERE d.is_active = true
 		GROUP BY d.id, d.name
 		HAVING COUNT(e.id) FILTER (WHERE e.employment_status IN ('ACTIVE','PROBATION','ON_LEAVE')) > 0
-		ORDER BY d.name ASC`, deptWhere), deptArgs...)
+		ORDER BY d.name ASC`, lateScopeCond, leaveScopeCond, deptWhere), deptArgs...)
 	if err != nil {
 		return nil, err
 	}
@@ -318,13 +349,6 @@ func (r *Postgres) HRReport(ctx context.Context, scope rbac.ResolvedScope, year 
 	}
 
 	// Kontrak PKWT berakhir <= 60 hari
-	todayISO := today.Format("2006-01-02")
-	expArgs := []any{todayISO}
-	expWhere := "1=1"
-	if scope.Type == rbac.ScopeDirectReports && scope.EmployeeID != nil {
-		expWhere = "ee.manager_id = $2"
-		expArgs = append(expArgs, *scope.EmployeeID)
-	}
 	erows, err := r.pool.Query(ctx, fmt.Sprintf(`
 		SELECT e.id, e.employee_code, e.full_name, COALESCE(d.name, ''), COALESCE(pos.title, ''),
 		       to_char(ee.effective_end_date, 'YYYY-MM-DD'),
@@ -363,15 +387,22 @@ func (r *Postgres) HRReport(ctx context.Context, scope rbac.ResolvedScope, year 
 		LEFT JOIN employee_employments ee ON ee.employee_id = e.id AND ee.is_current
 		WHERE EXTRACT(YEAR FROM e.join_date)::int = $1 AND %s
 		GROUP BY 1`, empCond), args...)
-	if err == nil {
-		for mrows.Next() {
-			var m, c int
-			if mrows.Scan(&m, &c) == nil {
-				jMap[m] = c
-			}
-		}
-		mrows.Close()
+	if err != nil {
+		return nil, err
 	}
+	for mrows.Next() {
+		var m, c int
+		if err := mrows.Scan(&m, &c); err != nil {
+			mrows.Close()
+			return nil, err
+		}
+		jMap[m] = c
+	}
+	mrows.Close()
+	if err := mrows.Err(); err != nil {
+		return nil, err
+	}
+
 	xrows, err := r.pool.Query(ctx, fmt.Sprintf(`
 		SELECT EXTRACT(MONTH FROM e.resign_date)::int, COUNT(*)::int
 		FROM employees e
@@ -379,14 +410,20 @@ func (r *Postgres) HRReport(ctx context.Context, scope rbac.ResolvedScope, year 
 		WHERE e.employment_status IN ('RESIGNED','TERMINATED','RETIRED')
 		  AND EXTRACT(YEAR FROM e.resign_date)::int = $1 AND %s
 		GROUP BY 1`, empCond), args...)
-	if err == nil {
-		for xrows.Next() {
-			var m, c int
-			if xrows.Scan(&m, &c) == nil {
-				xMap[m] = c
-			}
+	if err != nil {
+		return nil, err
+	}
+	for xrows.Next() {
+		var m, c int
+		if err := xrows.Scan(&m, &c); err != nil {
+			xrows.Close()
+			return nil, err
 		}
-		xrows.Close()
+		xMap[m] = c
+	}
+	xrows.Close()
+	if err := xrows.Err(); err != nil {
+		return nil, err
 	}
 	for m := 1; m <= 12; m++ {
 		out.MonthlyMovement = append(out.MonthlyMovement, domain.MonthlyMovementPoint{
@@ -409,6 +446,7 @@ func (r *Postgres) PayrollReport(ctx context.Context, year int) (*domain.Payroll
 	}
 	yearPat := fmt.Sprintf("%04d-%%", year)
 
+	// Hanya periode resmi (APPROVED / LOCKED) yang masuk ke total laporan keuangan, pajak, dan biaya departemen.
 	rows, err := r.pool.Query(ctx, `
 		SELECT pp.id, pp.period_code, pp.name, pp.status, pp.total_employees,
 		       ROUND(pp.total_gross)::bigint, ROUND(pp.total_deductions)::bigint,
@@ -417,15 +455,19 @@ func (r *Postgres) PayrollReport(ctx context.Context, year int) (*domain.Payroll
 		       COALESCE((
 		           SELECT SUM(ROUND(pri.amount)) FROM payroll_record_items pri
 		           JOIN payroll_records pr ON pr.id = pri.payroll_record_id
-		           WHERE pr.payroll_period_id = pp.id AND pri.component_code LIKE 'BPJS_%_EMP'
+		           JOIN payroll_components pc ON pc.id = pri.component_id
+		           WHERE pr.payroll_period_id = pp.id
+		             AND pc.calculation_type = 'STATUTORY_BPJS' AND pc.category = 'DEDUCTION'
 		       ), 0)::bigint,
 		       COALESCE((
 		           SELECT SUM(ROUND(pri.amount)) FROM payroll_record_items pri
 		           JOIN payroll_records pr ON pr.id = pri.payroll_record_id
-		           WHERE pr.payroll_period_id = pp.id AND pri.component_code LIKE 'BPJS_%_COMP'
+		           JOIN payroll_components pc ON pc.id = pri.component_id
+		           WHERE pr.payroll_period_id = pp.id
+		             AND pc.calculation_type = 'STATUTORY_BPJS' AND pc.category = 'COMPANY_CONTRIBUTION'
 		       ), 0)::bigint
 		FROM payroll_periods pp
-		WHERE pp.period_code LIKE $1 AND pp.status IN ('CALCULATED','VERIFIED','APPROVED','LOCKED')
+		WHERE pp.period_code LIKE $1 AND pp.status IN ('APPROVED','LOCKED')
 		ORDER BY pp.period_code ASC`, yearPat)
 	if err != nil {
 		return nil, err
@@ -471,7 +513,7 @@ func (r *Postgres) PayrollReport(ctx context.Context, year int) (*domain.Payroll
 		       COALESCE(SUM(ROUND(pr.gross_earnings + pr.total_company_contributions)), 0)::bigint
 		FROM payroll_records pr
 		JOIN payroll_periods pp ON pp.id = pr.payroll_period_id
-		WHERE pp.period_code LIKE $1 AND pp.status IN ('CALCULATED','VERIFIED','APPROVED','LOCKED')
+		WHERE pp.period_code LIKE $1 AND pp.status IN ('APPROVED','LOCKED')
 		GROUP BY dept
 		ORDER BY SUM(pr.gross_earnings + pr.total_company_contributions) DESC`, yearPat)
 	if err != nil {

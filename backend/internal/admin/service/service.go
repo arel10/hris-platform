@@ -32,8 +32,14 @@ func (s *Service) ListAuditLogs(ctx context.Context, actor *rbac.Principal, scop
 	case rbac.ScopeAll:
 		// Akses penuh (Super Admin / Director).
 	case rbac.ScopeLimited:
-		// Scope LIMITED dilarang melihat log keamanan/administrasi akses dan PII/payroll/dokumen karyawan di luar wewenang.
+		// Scope LIMITED dilarang melihat log keamanan/administrasi akses serta domain PII/payroll/HR di luar wewenangnya (UU PDP).
 		filter.ExcludeSecurityDomains = true
+		if actor == nil || actor.ScopeFor("payroll.read") != rbac.ScopeAll {
+			filter.ExcludePayrollDomains = true
+		}
+		if actor == nil || (actor.ScopeFor("leave.read") != rbac.ScopeAll && actor.ScopeFor("attendance.read") != rbac.ScopeAll && actor.ScopeFor("employee.read") != rbac.ScopeAll) {
+			filter.ExcludeHRDomains = true
+		}
 		if actor == nil || actor.ScopeFor("employee.read") != rbac.ScopeAll {
 			filter.ExcludeEmployeePII = true
 			if actor != nil {

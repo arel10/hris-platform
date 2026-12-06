@@ -3,6 +3,7 @@ package domain
 import (
 	"fmt"
 	"math"
+	"math/big"
 	"strings"
 )
 
@@ -135,7 +136,7 @@ var terCatC = []terBracket{
 	{74_500_000, 21.00},
 	{83_200_000, 22.00},
 	{95_600_000, 23.00},
-	{110_400_000, 24.00},
+	{110_000_000, 24.00},
 	{134_000_000, 25.00},
 	{169_000_000, 26.00},
 	{221_000_000, 27.00},
@@ -151,28 +152,39 @@ var terCatC = []terBracket{
 // TERCategory memetakan status PTKP karyawan ke Kategori TER (A, B, atau C) sesuai PP 58/2023.
 func TERCategory(ptkp string) string {
 	switch strings.ToUpper(strings.TrimSpace(ptkp)) {
-	case "TK/2", "TK/3", "K/1", "K/2":
+	case "TK/2", "TK/3", "K/1", "K/2", "HB/2", "HB/3":
 		return "B"
 	case "K/3":
 		return "C"
 	default:
-		return "A" // TK/0, TK/1, K/0
+		return "A" // TK/0, TK/1, K/0, HB/0, HB/1
 	}
 }
 
 // PTKPAnnual mengembalikan nilai PTKP tahunan (Rupiah) sesuai PMK 101/2016 & UU HPP.
 func PTKPAnnual(ptkp string) int64 {
 	switch strings.ToUpper(strings.TrimSpace(ptkp)) {
-	case "TK/1", "K/0":
+	case "TK/1", "K/0", "HB/1":
 		return 58_500_000
-	case "TK/2", "K/1":
+	case "TK/2", "K/1", "HB/2":
 		return 63_000_000
-	case "TK/3", "K/2":
+	case "TK/3", "K/2", "HB/3":
 		return 67_500_000
 	case "K/3":
 		return 72_000_000
 	default:
-		return 54_000_000 // TK/0
+		return 54_000_000 // TK/0, HB/0
+	}
+}
+
+func terTableForCategory(cat string) []terBracket {
+	switch cat {
+	case "B":
+		return terCatB
+	case "C":
+		return terCatC
+	default:
+		return terCatA
 	}
 }
 
@@ -182,15 +194,7 @@ func TERRatePct(ptkp string, taxableGross int64) (string, float64) {
 	if taxableGross <= 0 {
 		return cat, 0
 	}
-	var tbl []terBracket
-	switch cat {
-	case "B":
-		tbl = terCatB
-	case "C":
-		tbl = terCatC
-	default:
-		tbl = terCatA
-	}
+	tbl := terTableForCategory(cat)
 	for _, b := range tbl {
 		if b.MaxGross == 0 || taxableGross <= b.MaxGross {
 			return cat, b.RatePct
@@ -277,21 +281,25 @@ type PPh21Result struct {
 	Note         string
 }
 
-// ComputePPh21 menghitung PPh 21 bulanan (TER Jan-Nov atau rekonsiliasi Pasal 17 Desember)
-// untuk ketiga metode: GROSS, GROSS_UP, dan NET.
-func ComputePPh21(ptkp, taxMethod string, baseTaxableGross, currentPensionEmp int64, isDecember bool, ytd PriorYearTaxSummary) PPh21Result {
-	if baseTaxableGross <= 0 {
+// ComputePPh21 menghitung PPh 21 bulanan (TER Jan-Nov atau rekonsiliasi Pasal 17 masa pajak terakhir:
+// Desember maupun bulan resign tengah tahun sesuai PMK 168/2023) untuk metode GROSS, GROSS_UP, dan NET.
+// Nilai TaxAmount dapat negatif pada masa pajak terakhir jika terdapat Lebih Bayar PPh 21.
+func ComputePPh21(ptkp, taxMethod string, baseTaxableGross, currentPensionEmp int64, isFinalPeriod bool, ytd PriorYearTaxSummary) PPh21Result {
+	if baseTaxableGross < 0 {
+		baseTaxableGross = 0
+	}
+	if baseTaxableGross == 0 && !(isFinalPeriod && ytd.TotalPPh21Paid > 0) {
 		return PPh21Result{Note: "Penghasilan bruto kena pajak <= 0"}
 	}
 
 	calcRaw := func(gross int64) (int64, string) {
-		if isDecember && ytd.LockedMonths > 0 {
+		if isFinalPeriod {
 			annualGross := ytd.TotalTaxable + gross
 			annualPension := ytd.TotalPensionEmp + currentPensionEmp
 			months := ytd.LockedMonths + 1
 			annualTax := CalculatePasal17Annual(ptkp, annualGross, annualPension, months)
-			decTax := max(annualTax-ytd.TotalPPh21Paid, 0)
-			return decTax, fmt.Sprintf("Rekonsiliasi Des Pasal 17 (%d bln, PTKP %s)", months, ptkp)
+			finalTax := annualTax - ytd.TotalPPh21Paid
+			return finalTax, fmt.Sprintf("Rekonsiliasi Pasal 17 Masa Terakhir (%d bln, PTKP %s)", months, ptkp)
 		}
 		tax, cat, rate := CalculateMonthlyTER(ptkp, gross)
 		return tax, fmt.Sprintf("TER Kat. %s (%.2f%%, PTKP %s)", cat, rate, ptkp)
@@ -299,28 +307,80 @@ func ComputePPh21(ptkp, taxMethod string, baseTaxableGross, currentPensionEmp in
 
 	switch strings.ToUpper(strings.TrimSpace(taxMethod)) {
 	case TaxMethodGrossUp:
-		// Cari Tunjangan Pajak T sehingga T == calcRaw(baseTaxableGross + T) via iterasi konvergen eksak.
-		var allowance int64
-		var note string
-		for i := range 20 {
-			t, n := calcRaw(baseTaxableGross + allowance)
-			note = n
-			if t == allowance {
-				return PPh21Result{
-					TaxAmount:    t,
-					TaxAllowance: allowance,
-					Note:         "Gross-Up | " + note,
+		if !isFinalPeriod {
+			// Solver analitik eksak per lapisan TER: cari T terkecil sehingga CalculateMonthlyTER(ptkp, base + T) == T.
+			cat := TERCategory(ptkp)
+			tbl := terTableForCategory(cat)
+			for _, b := range tbl {
+				if b.RatePct == 0 {
+					if t, c, r := CalculateMonthlyTER(ptkp, baseTaxableGross); t == 0 {
+						return PPh21Result{
+							TaxAmount:    0,
+							TaxAllowance: 0,
+							Note:         fmt.Sprintf("Gross-Up | TER Kat. %s (%.2f%%, PTKP %s)", c, r, ptkp),
+						}
+					}
+					continue
+				}
+				scaledPct := int64(math.Round(b.RatePct * 10000.0))
+				den := 1_000_000 - scaledPct
+				if den <= 0 {
+					continue
+				}
+				rat := new(big.Rat).Mul(big.NewRat(baseTaxableGross, 1), big.NewRat(scaledPct, den))
+				tCand := RoundRatToRupiah(rat)
+				for delta := int64(-2); delta <= 2; delta++ {
+					tTry := tCand + delta
+					if tTry < 0 {
+						continue
+					}
+					if tax, c, r := CalculateMonthlyTER(ptkp, baseTaxableGross+tTry); tax == tTry {
+						return PPh21Result{
+							TaxAmount:    tax,
+							TaxAllowance: tTry,
+							Note:         fmt.Sprintf("Gross-Up | TER Kat. %s (%.2f%%, PTKP %s)", c, r, ptkp),
+						}
+					}
 				}
 			}
-			// Hindari osilasi 1 rupiah atau lompatan batas TER dengan rata-rata konservatif bila berbalik arah.
-			if i > 10 && math.Abs(float64(t-allowance)) <= 2 {
-				allowance = t
+		}
+
+		// Masa pajak terakhir (Pasal 17): binary search eksak (Discrete IVT menjamin f(T)=calcRaw(base+T)-T == 0).
+		t0, note0 := calcRaw(baseTaxableGross)
+		if t0 <= 0 {
+			return PPh21Result{
+				TaxAmount:    t0,
+				TaxAllowance: 0,
+				Note:         "Gross-Up | " + note0,
+			}
+		}
+		lo := int64(0)
+		hi := t0*2 + 10_000
+		for {
+			th, _ := calcRaw(baseTaxableGross + hi)
+			if th-hi <= 0 {
 				break
 			}
-			allowance = t
+			hi *= 2
 		}
-		finalTax, finalNote := calcRaw(baseTaxableGross + allowance)
-		// Pastikan THP tidak terpotong (tunjangan pajak = finalTax).
+		for lo <= hi {
+			mid := lo + (hi-lo)/2
+			tm, nm := calcRaw(baseTaxableGross + mid)
+			diff := tm - mid
+			if diff == 0 {
+				return PPh21Result{
+					TaxAmount:    tm,
+					TaxAllowance: mid,
+					Note:         "Gross-Up | " + nm,
+				}
+			}
+			if diff > 0 {
+				lo = mid + 1
+			} else {
+				hi = mid - 1
+			}
+		}
+		finalTax, finalNote := calcRaw(baseTaxableGross + lo)
 		return PPh21Result{
 			TaxAmount:    finalTax,
 			TaxAllowance: finalTax,

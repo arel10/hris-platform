@@ -1,3 +1,5 @@
+import { formatIDR } from "@/lib/payroll-types";
+
 export interface AuditLog {
   id: string;
   actor_user_id: string | null;
@@ -94,6 +96,7 @@ export const ACTION_LABELS: Record<string, string> = {
   APPROVAL_DELEGATION_DEACTIVATED: "Menonaktifkan delegasi approval",
   PAYROLL_COMPONENT_CREATED: "Menambahkan komponen gaji",
   PAYROLL_COMPONENT_UPDATED: "Memperbarui komponen gaji",
+  SALARY_STRUCTURE_READ: "Melihat struktur gaji karyawan",
   SALARY_STRUCTURE_UPDATED: "Memperbarui struktur gaji karyawan",
   PAYROLL_PERIOD_CREATED: "Membuat periode payroll",
   PAYROLL_CALCULATED: "Menjalankan kalkulasi batch payroll",
@@ -103,6 +106,7 @@ export const ACTION_LABELS: Record<string, string> = {
   PAYROLL_LOCKED: "Mengunci payroll & menerbitkan slip gaji",
   PAYROLL_ADJUSTMENT_CREATED: "Membuat adjustment / rapel payroll",
   PAYROLL_ADJUSTMENT_CANCELLED: "Membatalkan adjustment payroll",
+  PAYSLIP_VIEWED: "Melihat rincian slip gaji",
   PAYSLIP_DOWNLOADED: "Mengunduh PDF slip gaji",
   PAYROLL_BANK_EXPORTED: "Export CSV transfer bank payroll",
   PAYROLL_REPORT_EXPORTED: "Export laporan payroll",
@@ -255,6 +259,10 @@ const FIELD_LABELS: Record<string, string> = {
   skipped: "Dilewati",
   overwrite_existing: "Timpa data lama",
   period_code: "Kode periode",
+  attendance_start_date: "Mulai cut-off",
+  attendance_end_date: "Akhir cut-off",
+  payment_date: "Tanggal bayar",
+  employee_code: "Kode karyawan",
   total_employees: "Total karyawan",
   total_gross: "Total bruto",
   total_net: "Total Take Home Pay",
@@ -265,11 +273,14 @@ const FIELD_LABELS: Record<string, string> = {
   payslip_number: "Nomor slip gaji",
   bank_format: "Format bank",
   adjustment_type: "Tipe adjustment",
-  amount: "Nominal (Rp)",
+  amount: "Nominal",
   cap_amount: "Batas atas (Cap)",
   default_value: "Nilai default",
   calculation_type: "Tipe kalkulasi",
   category: "Kategori",
+  is_fixed_wage: "Upah tetap",
+  is_taxable: "Objek PPh 21",
+  type: "Tipe laporan",
 };
 
 const DATE_FMT = new Intl.DateTimeFormat("id-ID", { day: "2-digit", month: "short", year: "numeric" });
@@ -289,10 +300,15 @@ export function formatFieldLabel(key: string): string {
   return key.replace(/_/g, " ").replace(/\b\w/g, (c) => c.toUpperCase());
 }
 
-export function formatVal(val: unknown): string {
+const CURRENCY_KEYS = new Set(["total_gross", "total_net", "total_fixed_wage", "amount", "cap_amount"]);
+
+export function formatVal(val: unknown, key?: string): string {
   if (val === null || val === undefined || val === "") return "—";
   if (typeof val === "boolean") return val ? "Ya" : "Tidak";
-  if (typeof val === "number") return String(val);
+  if (typeof val === "number") {
+    if (key && CURRENCY_KEYS.has(key)) return formatIDR(val);
+    return String(val);
+  }
   if (typeof val === "string") return val;
   if (Array.isArray(val)) return val.map((item) => formatVal(item)).join(", ");
   try {
@@ -312,12 +328,21 @@ export function summarizeValues(val: unknown): string | null {
   if (!rec) return null;
   const parts: string[] = [];
   const priorityKeys = [
+    "payslip_number",
+    "period_code",
     "email",
     "full_name",
     "employee_name",
+    "employee_code",
     "name",
     "title",
     "code",
+    "total_net",
+    "total_fixed_wage",
+    "amount",
+    "payslips_published",
+    "bank_format",
+    "adjustment_type",
     "leave_type",
     "delegator",
     "delegatee",
@@ -330,13 +355,14 @@ export function summarizeValues(val: unknown): string | null {
     "permission",
     "reason",
     "fields",
+    "year",
     "format",
     "rows_created",
     "rows",
   ];
   for (const k of priorityKeys) {
     if (rec[k] !== undefined && rec[k] !== null && rec[k] !== "") {
-      parts.push(`${formatFieldLabel(k)}: ${formatVal(rec[k])}`);
+      parts.push(`${formatFieldLabel(k)}: ${formatVal(rec[k], k)}`);
       if (parts.length >= 2) break;
     }
   }

@@ -6,6 +6,8 @@ import (
 	"sort"
 	"strings"
 	"time"
+
+	"github.com/google/uuid"
 )
 
 // EmployeeCalcInput mengumpulkan seluruh data teragregasi 1 karyawan untuk 1 periode payroll
@@ -67,9 +69,15 @@ func CalculateEmployeePayroll(in EmployeeCalcInput) EmployeeCalcOutput {
 		effStart = jd
 	}
 	effEnd := in.AttendanceEnd
+	resignedInPeriod := false
 	if in.Snapshot.ResignDate != nil && *in.Snapshot.ResignDate != "" {
-		if rd, err := time.Parse("2006-01-02", *in.Snapshot.ResignDate); err == nil && rd.Before(effEnd) {
-			effEnd = rd
+		if rd, err := time.Parse("2006-01-02", *in.Snapshot.ResignDate); err == nil {
+			if !rd.Before(in.AttendanceStart) && !rd.After(in.AttendanceEnd) {
+				resignedInPeriod = true
+			}
+			if rd.Before(effEnd) {
+				effEnd = rd
+			}
 		}
 	}
 	activeWorkDays := max(countWorkDaysRange(effStart, effEnd, workDays, in.Holidays), 0)
@@ -96,12 +104,13 @@ func CalculateEmployeePayroll(in EmployeeCalcInput) EmployeeCalcOutput {
 
 	items := make([]PayrollRecordItem, 0, 16)
 	var basicSalary int64
-	var fullFixedWage int64 // Upah tetap utuh (dasar lembur 1/173, BPJS, & potongan unpaid)
+	var fullFixedWage int64        // Upah tetap utuh (dasar lembur 1/173, BPJS, & potongan unpaid)
+	var regularNonFixedAllow int64 // Tunjangan rutin tidak tetap untuk uji lantai 75% PP 35/2021 Pasal 32(2)
 	var grossEarnings int64
 	var taxableGross int64
 	var totalDeductions int64
 	var totalCompanyContrib int64
-	var employeePensionDed int64 // JHT + JP karyawan untuk rekonsiliasi Pasal 17 Desember
+	var employeePensionDed int64 // JHT + JP karyawan untuk rekonsiliasi Pasal 17 masa pajak terakhir
 
 	// 1. Evaluasi seluruh komponen EARNING utama (FIXED, ATTENDANCE_BASED) dan hitung dasar upah tetap.
 	for _, c := range comps {
@@ -117,6 +126,8 @@ func CalculateEmployeePayroll(in EmployeeCalcInput) EmployeeCalcOutput {
 			fullAmt := int64(math.Round(sc.AmountOrRate))
 			if c.IsFixedWage {
 				fullFixedWage += fullAmt
+			} else if c.IsTaxable {
+				regularNonFixedAllow += fullAmt
 			}
 			if c.Code == "BASIC_SALARY" {
 				basicSalary = fullAmt
@@ -150,11 +161,14 @@ func CalculateEmployeePayroll(in EmployeeCalcInput) EmployeeCalcOutput {
 			if hasAssigned {
 				rate = sc.AmountOrRate
 			}
-			if rate <= 0 || in.PresentDays <= 0 {
+			if rate <= 0 || in.PresentDays <= 0 || activeWorkDays <= 0 {
 				continue
 			}
 			rateRp := int64(math.Round(rate))
 			amt := rateRp * int64(in.PresentDays)
+			if !c.IsFixedWage && c.IsTaxable {
+				regularNonFixedAllow += amt
+			}
 			id := c.ID
 			items = append(items, PayrollRecordItem{
 				ComponentID:   &id,
@@ -172,7 +186,7 @@ func CalculateEmployeePayroll(in EmployeeCalcInput) EmployeeCalcOutput {
 		}
 	}
 
-	// 2. Evaluasi EARNING berbasis persentase & lembur PP 35/2021.
+	// 2a. Evaluasi EARNING lembur PP 35/2021 (termasuk lantai 75% Pasal 32(2)) & persentase Gaji Pokok.
 	for _, c := range comps {
 		if !c.IsActive || c.Category != CatEarning {
 			continue
@@ -183,7 +197,16 @@ func CalculateEmployeePayroll(in EmployeeCalcInput) EmployeeCalcOutput {
 			if in.OvertimeHours <= 0 || fullFixedWage <= 0 {
 				continue
 			}
-			amt := OvertimePP35Rupiah(fullFixedWage, in.OvertimeHours)
+			overtimeBase := fullFixedWage
+			otBaseNote := ""
+			if regularNonFixedAllow > 0 {
+				floor75 := MulPercent(fullFixedWage+regularNonFixedAllow, 75.0)
+				if floor75 > overtimeBase {
+					overtimeBase = floor75
+					otBaseNote = " [lantai 75% PP 35/2021]"
+				}
+			}
+			amt := OvertimePP35Rupiah(overtimeBase, in.OvertimeHours)
 			if amt <= 0 {
 				continue
 			}
@@ -194,7 +217,7 @@ func CalculateEmployeePayroll(in EmployeeCalcInput) EmployeeCalcOutput {
 				ComponentName: c.Name,
 				Category:      CatEarning,
 				Amount:        amt,
-				FormulaNote:   fmt.Sprintf("(Rp %d / 173) x %.2f jam pengali PP 35/2021", fullFixedWage, in.OvertimeHours),
+				FormulaNote:   fmt.Sprintf("(Rp %d / 173) x %.2f jam pengali PP 35/2021%s", overtimeBase, in.OvertimeHours, otBaseNote),
 				SortOrder:     c.SortOrder,
 			})
 			grossEarnings += amt
@@ -203,7 +226,7 @@ func CalculateEmployeePayroll(in EmployeeCalcInput) EmployeeCalcOutput {
 			}
 
 		case CalcPercentageBase:
-			if !hasAssigned || sc.AmountOrRate <= 0 || basicSalary <= 0 {
+			if !hasAssigned || sc.AmountOrRate <= 0 || basicSalary <= 0 || activeWorkDays <= 0 {
 				continue
 			}
 			amt := MulPercent(basicSalary, sc.AmountOrRate)
@@ -224,40 +247,53 @@ func CalculateEmployeePayroll(in EmployeeCalcInput) EmployeeCalcOutput {
 			if c.IsTaxable {
 				taxableGross += amt
 			}
-
-		case CalcPercentageGross:
-			if !hasAssigned || sc.AmountOrRate <= 0 || grossEarnings <= 0 {
-				continue
-			}
-			amt := MulPercent(grossEarnings, sc.AmountOrRate)
-			if amt <= 0 {
-				continue
-			}
-			id := c.ID
-			items = append(items, PayrollRecordItem{
-				ComponentID:   &id,
-				ComponentCode: c.Code,
-				ComponentName: c.Name,
-				Category:      CatEarning,
-				Amount:        amt,
-				FormulaNote:   fmt.Sprintf("%.2f%% x Pendapatan Bruto", sc.AmountOrRate),
-				SortOrder:     c.SortOrder,
-			})
-			grossEarnings += amt
-			if c.IsTaxable {
-				taxableGross += amt
-			}
 		}
 	}
 
-	// 3. Adjustment / Rapel (ADDITION & DEDUCTION) yang menargetkan periode ini.
+	// 2b. Evaluasi EARNING berbasis PERCENTAGE_GROSS secara terpisah atas snapshot bruto sebelum pass ini (anti-compounding).
+	baseGrossForPct := grossEarnings
+	for _, c := range comps {
+		if !c.IsActive || c.Category != CatEarning || c.CalculationType != CalcPercentageGross {
+			continue
+		}
+		sc, hasAssigned := salByCode[c.Code]
+		if !hasAssigned || sc.AmountOrRate <= 0 || baseGrossForPct <= 0 || activeWorkDays <= 0 {
+			continue
+		}
+		amt := MulPercent(baseGrossForPct, sc.AmountOrRate)
+		if amt <= 0 {
+			continue
+		}
+		id := c.ID
+		items = append(items, PayrollRecordItem{
+			ComponentID:   &id,
+			ComponentCode: c.Code,
+			ComponentName: c.Name,
+			Category:      CatEarning,
+			Amount:        amt,
+			FormulaNote:   fmt.Sprintf("%.2f%% x Pendapatan Bruto", sc.AmountOrRate),
+			SortOrder:     c.SortOrder,
+		})
+		grossEarnings += amt
+		if c.IsTaxable {
+			taxableGross += amt
+		}
+	}
+
+	// 3. Adjustment / Rapel (ADDITION & DEDUCTION) yang menargetkan periode ini — tautkan adjustment_id eksak!
 	for i, adj := range in.Adjustments {
 		amt := adj.Amount
 		if amt <= 0 {
 			continue
 		}
+		adjID := adj.ID
+		var adjIDPtr *uuid.UUID
+		if adjID != uuid.Nil {
+			adjIDPtr = &adjID
+		}
 		if adj.AdjustmentType == AdjAddition {
 			items = append(items, PayrollRecordItem{
+				AdjustmentID:  adjIDPtr,
 				ComponentCode: fmt.Sprintf("ADJ_ADD_%d", i+1),
 				ComponentName: "Rapel / Penambahan: " + adj.Reason,
 				Category:      CatAdjustment,
@@ -271,6 +307,7 @@ func CalculateEmployeePayroll(in EmployeeCalcInput) EmployeeCalcOutput {
 			}
 		} else {
 			items = append(items, PayrollRecordItem{
+				AdjustmentID:  adjIDPtr,
 				ComponentCode: fmt.Sprintf("ADJ_DED_%d", i+1),
 				ComponentName: "Koreksi / Potongan: " + adj.Reason,
 				Category:      CatAdjustment,
@@ -300,19 +337,19 @@ func CalculateEmployeePayroll(in EmployeeCalcInput) EmployeeCalcOutput {
 
 		switch c.CalculationType {
 		case CalcProrata:
-			// Potongan Unpaid Leave + Alpa (hanya berlaku bila tidak sedang prorata 0 hari kerja).
-			unpaidTotal := in.UnpaidLeaveDays + float64(in.AbsentDays)
-			if unpaidTotal <= 0 || fullFixedWage <= 0 {
+			// Potongan Unpaid Leave + Alpa (hanya jika ada hari kerja aktif, dibatasi maksimal activeWorkDays).
+			if activeWorkDays <= 0 || fullFixedWage <= 0 {
+				continue
+			}
+			unpaidTotal := min(in.UnpaidLeaveDays+float64(in.AbsentDays), float64(activeWorkDays))
+			if unpaidTotal <= 0 {
 				continue
 			}
 			amt = ProrataDeduction(fullFixedWage, unpaidTotal, totalPeriodWorkDays)
 			note = fmt.Sprintf("%.2g/%d hari kerja (Unpaid %.2g + Alpa %d)", unpaidTotal, totalPeriodWorkDays, in.UnpaidLeaveDays, in.AbsentDays)
-			if c.IsTaxable && c.Category == CatDeduction {
-				taxableGross -= amt
-			}
 
 		case CalcStatutoryBPJS:
-			if bpjsBase <= 0 {
+			if activeWorkDays <= 0 || bpjsBase <= 0 {
 				continue
 			}
 			rate := c.DefaultValue
@@ -335,13 +372,16 @@ func CalculateEmployeePayroll(in EmployeeCalcInput) EmployeeCalcOutput {
 			note = fmt.Sprintf("%.2f%% x Rp %d%s", rate, cappedBase, capInfo)
 
 		case CalcFixed:
-			if !hasAssigned || sc.AmountOrRate <= 0 {
+			if activeWorkDays <= 0 || !hasAssigned || sc.AmountOrRate <= 0 {
 				continue
 			}
 			amt = int64(math.Round(sc.AmountOrRate))
 			note = "Potongan/iuran tetap bulanan"
 
 		case CalcPercentageBase:
+			if activeWorkDays <= 0 {
+				continue
+			}
 			rate := c.DefaultValue
 			if hasAssigned {
 				rate = sc.AmountOrRate
@@ -380,6 +420,9 @@ func CalculateEmployeePayroll(in EmployeeCalcInput) EmployeeCalcOutput {
 		switch c.Category {
 		case CatDeduction:
 			totalDeductions += amt
+			if c.IsTaxable {
+				taxableGross -= amt
+			}
 			if c.Code == "BPJS_JHT_EMP" || c.Code == "BPJS_JP_EMP" {
 				employeePensionDed += amt
 			}
@@ -392,7 +435,10 @@ func CalculateEmployeePayroll(in EmployeeCalcInput) EmployeeCalcOutput {
 		}
 	}
 
-	// 5. Evaluasi PPh 21 (TER PP 58/2023 / Rekonsiliasi Desember Pasal 17) jika komponen PPH21 aktif.
+	// Clamp bruto kena pajak agar tidak negatif akibat potongan/koreksi besar.
+	taxableGross = max(taxableGross, 0)
+
+	// 5. Evaluasi PPh 21 (TER PP 58/2023 / Rekonsiliasi Pasal 17 Masa Pajak Terakhir) jika komponen PPH21 aktif.
 	taxMethod := strings.ToUpper(strings.TrimSpace(in.Snapshot.TaxMethod))
 	if taxMethod == "" {
 		taxMethod = TaxMethodGross
@@ -405,10 +451,10 @@ func CalculateEmployeePayroll(in EmployeeCalcInput) EmployeeCalcOutput {
 		}
 	}
 
+	isFinalPeriod := strings.HasSuffix(in.PeriodCode, "-12") || resignedInPeriod
 	var pph21Amount, taxAllowance int64
-	if pph21Comp != nil && taxableGross > 0 {
-		isDec := strings.HasSuffix(in.PeriodCode, "-12")
-		pphRes := ComputePPh21(in.Snapshot.PTKPStatus, taxMethod, taxableGross, employeePensionDed, isDec, in.PriorYearTax)
+	if pph21Comp != nil && (taxableGross > 0 || (isFinalPeriod && in.PriorYearTax.TotalPPh21Paid > 0)) {
+		pphRes := ComputePPh21(in.Snapshot.PTKPStatus, taxMethod, taxableGross, employeePensionDed, isFinalPeriod, in.PriorYearTax)
 		pph21Amount = pphRes.TaxAmount
 		taxAllowance = pphRes.TaxAllowance
 
@@ -452,10 +498,50 @@ func CalculateEmployeePayroll(in EmployeeCalcInput) EmployeeCalcOutput {
 				})
 				totalDeductions += pph21Amount
 			}
+		} else if pph21Amount < 0 {
+			// PMK 168/2023 Pasal 21(1): Lebih Bayar PPh 21 pada masa pajak terakhir.
+			refund := -pph21Amount
+			id := pph21Comp.ID
+			if taxMethod == TaxMethodGross {
+				items = append(items, PayrollRecordItem{
+					ComponentID:   &id,
+					ComponentCode: "PPH21_REFUND",
+					ComponentName: "Pengembalian Lebih Bayar PPh 21",
+					Category:      CatEarning,
+					Amount:        refund,
+					FormulaNote:   pphRes.Note,
+					SortOrder:     96,
+				})
+				grossEarnings += refund
+			} else {
+				// Untuk NET & GROSS_UP, pajak ditanggung perusahaan sehingga kelebihan potong menjadi kredit perusahaan.
+				items = append(items, PayrollRecordItem{
+					ComponentID:   &id,
+					ComponentCode: "PPH21_REFUND",
+					ComponentName: "Koreksi Lebih Bayar PPh 21 (Kredit Perusahaan)",
+					Category:      CatCompanyContribution,
+					Amount:        pph21Amount,
+					FormulaNote:   pphRes.Note,
+					SortOrder:     261,
+				})
+				totalCompanyContrib += pph21Amount
+			}
 		}
 	}
 
-	netTHP := max(grossEarnings-totalDeductions, 0)
+	netTHP := grossEarnings - totalDeductions
+	if netTHP < 0 {
+		shortfall := -netTHP
+		netTHP = 0
+		items = append(items, PayrollRecordItem{
+			ComponentCode: "SHORTFALL_WARNING",
+			ComponentName: "Peringatan: Potongan Melebihi Pendapatan",
+			Category:      CatAdjustment,
+			Amount:        0,
+			FormulaNote:   fmt.Sprintf("Selisih kurang bayar Rp %d (THP dibatasi Rp 0; selesaikan via adjustment sebelum verifikasi)", shortfall),
+			SortOrder:     299,
+		})
+	}
 
 	sort.SliceStable(items, func(i, j int) bool {
 		return items[i].SortOrder < items[j].SortOrder

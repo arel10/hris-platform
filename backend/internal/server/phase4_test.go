@@ -135,7 +135,7 @@ func TestPhase4DoD(t *testing.T) {
 	sHR.expect(t, 200)
 	hrC.do("POST", "/auth/2fa/confirm", mustJSON(t, map[string]any{"code": totpCodeNow(t, sHR.str("data.secret"))})).expect(t, 200)
 
-	finC, _ := createEmp("fin4@example.com", "Dimas Finance", "FINANCE", "K/1", "GROSS", "2234567890")
+	finC, finEmpID := createEmp("fin4@example.com", "Dimas Finance", "FINANCE", "K/1", "GROSS", "2234567890")
 	sFin := finC.do("POST", "/auth/2fa/setup", "")
 	sFin.expect(t, 200)
 	finC.do("POST", "/auth/2fa/confirm", mustJSON(t, map[string]any{"code": totpCodeNow(t, sFin.str("data.secret"))})).expect(t, 200)
@@ -187,6 +187,19 @@ func TestPhase4DoD(t *testing.T) {
 			{"component_id": basicID, "amount_or_rate": 12_000_000},
 		},
 	})).expect(t, 200)
+
+	// 4b. Anti-Self-Enrichment SoD: Finance tidak boleh mengubah struktur gajinya sendiri atau membuat rapel untuk dirinya sendiri (403)
+	finC.do("PUT", "/payroll/employees/"+finEmpID+"/structure", mustJSON(t, map[string]any{
+		"effective_start_date": "2026-01-01",
+		"notes":                "Uji self enrichment",
+		"items":                []map[string]any{{"component_id": basicID, "amount_or_rate": 50_000_000}},
+	})).expect(t, 403)
+	finC.do("POST", "/payroll/adjustments", mustJSON(t, map[string]any{
+		"employee_id":     finEmpID,
+		"adjustment_type": "ADDITION",
+		"amount":          1_000_000,
+		"reason":          "Self enrichment adjustment test",
+	})).expect(t, 403)
 
 	// 5. Buat Periode 2026-11 -> Jalankan Kalkulasi Batch (202 Accepted) -> Tunggu CALCULATED
 	perRes := finC.do("POST", "/payroll/periods", mustJSON(t, map[string]any{
@@ -244,12 +257,21 @@ func TestPhase4DoD(t *testing.T) {
 	// Lock permanen!
 	finC.do("POST", "/payroll/periods/"+periodID+"/lock", "").expect(t, 200)
 
-	// 7. Verifikasi Trigger DB Immutability langsung pada PostgreSQL!
+	// 7. Verifikasi Trigger DB Immutability lengkap (0009 + 0010) langsung pada PostgreSQL!
 	if _, err := pool.Exec(ctx, `UPDATE payroll_records SET net_take_home_pay = 1 WHERE payroll_period_id = $1`, periodID); err == nil {
 		t.Fatalf("TRIGGER IMMUTABILITY GAGAL: UPDATE payroll_records terkunci seharusnya ditolak PostgreSQL")
 	}
 	if _, err := pool.Exec(ctx, `DELETE FROM payroll_record_items WHERE payroll_record_id IN (SELECT id FROM payroll_records WHERE payroll_period_id = $1)`, periodID); err == nil {
 		t.Fatalf("TRIGGER IMMUTABILITY GAGAL: DELETE payroll_record_items terkunci seharusnya ditolak PostgreSQL")
+	}
+	if _, err := pool.Exec(ctx, `INSERT INTO payroll_records (payroll_period_id, employee_id) VALUES ($1, $2)`, periodID, finEmpID); err == nil {
+		t.Fatalf("TRIGGER IMMUTABILITY GAGAL: INSERT payroll_records ke periode LOCKED seharusnya ditolak PostgreSQL")
+	}
+	if _, err := pool.Exec(ctx, `UPDATE payslips SET payslip_number = 'TAMPERED' WHERE payroll_period_id = $1`, periodID); err == nil {
+		t.Fatalf("TRIGGER IMMUTABILITY GAGAL: UPDATE payslips seharusnya ditolak PostgreSQL")
+	}
+	if _, err := pool.Exec(ctx, `DELETE FROM payslips WHERE payroll_period_id = $1`, periodID); err == nil {
+		t.Fatalf("TRIGGER IMMUTABILITY GAGAL: DELETE payslips seharusnya ditolak PostgreSQL")
 	}
 
 	// 8. Slip Gaji PDF (Pre-signed URL + Stream) & Isolasi Scope SELF (Anti-IDOR)
@@ -286,6 +308,7 @@ func TestPhase4DoD(t *testing.T) {
 		"reason":              "Rapel tunjangan periode 2026-11",
 	}))
 	adjRes.expect(t, 201)
+	adjID := adjRes.str("data.id")
 
 	per2Res := finC.do("POST", "/payroll/periods", mustJSON(t, map[string]any{"period_code": "2026-12"}))
 	per2Res.expect(t, 201)
@@ -303,7 +326,49 @@ func TestPhase4DoD(t *testing.T) {
 		t.Fatalf("periode kedua harus menghitung variance terhadap periode sebelumnya")
 	}
 
-	// 10. Laporan Strategis & Dashboard Berbasis Role
+	// 9b. Verifikasi & Approve periode 2026-12 -> blokir pembatalan adjustment yang sedang dipakai -> uji anti-fraud ganti rekening pasca-approval (409)!
+	finC.do("POST", "/payroll/periods/"+per2ID+"/verify", mustJSON(t, map[string]any{"notes": "Verifikasi Des"})).expect(t, 200)
+	finC.do("PATCH", "/payroll/adjustments/"+adjID+"/cancel", "").expect(t, 409)
+	dirC.do("POST", "/payroll/periods/"+per2ID+"/approve", mustJSON(t, map[string]any{"decision": "APPROVED"})).expect(t, 200)
+
+	// Ganti rekening Budi setelah approval -> export CSV bank wajib ditolak 409 BANK_ACCOUNT_MISMATCH!
+	admin.do("PUT", "/employees/"+empAID+"/bank-tax", mustJSON(t, map[string]any{
+		"bank_name": "BCA", "bank_code": "014", "account_number": "9999888877",
+		"account_holder_name": "Budi Santoso", "ptkp_status": "TK/0", "tax_method": "GROSS",
+	})).expect(t, 200)
+	finC.do("GET", "/payroll/periods/"+per2ID+"/export?type=bank&bank_format=bca", "").expect(t, 409)
+
+	// Kembalikan rekening asli -> lock 2026-12 -> verifikasi trigger immutability APPLIED adjustment!
+	admin.do("PUT", "/employees/"+empAID+"/bank-tax", mustJSON(t, map[string]any{
+		"bank_name": "BCA", "bank_code": "014", "account_number": "8899001122",
+		"account_holder_name": "Budi Santoso", "ptkp_status": "TK/0", "tax_method": "GROSS",
+	})).expect(t, 200)
+	finC.do("POST", "/payroll/periods/"+per2ID+"/lock", "").expect(t, 200)
+	if _, err := pool.Exec(ctx, `UPDATE payroll_adjustments SET amount = 1 WHERE id = $1`, adjID); err == nil {
+		t.Fatalf("TRIGGER IMMUTABILITY GAGAL: UPDATE payroll_adjustments APPLIED seharusnya ditolak PostgreSQL")
+	}
+
+	// Uji filter pencarian & pagination pada endpoint slip gaji (scope ALL)
+	psAll := finC.do("GET", "/payroll/payslips?year=2026&q=Budi&per_page=1", "")
+	psAll.expect(t, 200)
+	if len(psAll.body["data"].([]any)) != 1 {
+		t.Fatalf("pagination slip gaji per_page=1 harus mengembalikan 1 baris")
+	}
+	if meta := psAll.body["meta"].(map[string]any); meta["total_items"].(float64) < 2 {
+		t.Fatalf("Budi harus punya 2 slip gaji (Nov & Des), meta=%+v", meta)
+	}
+
+	// 10. Laporan Strategis & Dashboard Berbasis Role + Isolasi Manager HRReport & UU PDP Audit Log
+	mgrC, mgrEmpID := createEmp("mgr4@example.com", "Raka Manager", "MANAGER", "K/0", "GROSS", "5544332211")
+	if _, err := pool.Exec(ctx, `UPDATE employee_employments SET manager_id = $1 WHERE employee_id = $2 AND is_current`, mgrEmpID, empAID); err != nil {
+		t.Fatal(err)
+	}
+	mgrHR := mgrC.do("GET", "/reports/hr?year=2026", "")
+	mgrHR.expect(t, 200)
+	if got := mgrHR.body["data"].(map[string]any)["total_active"].(float64); got != 1 {
+		t.Fatalf("Manager HRReport hanya boleh melihat 1 bawahan langsung (Budi), dapat %v", got)
+	}
+
 	empAC.do("GET", "/reports/dashboard", "").expect(t, 200)
 	hrC.do("GET", "/reports/dashboard", "").expect(t, 200)
 	finC.do("GET", "/reports/dashboard", "").expect(t, 200)
@@ -324,10 +389,15 @@ func TestPhase4DoD(t *testing.T) {
 		t.Fatalf("export Payroll PDF gagal: status=%d", stPayP)
 	}
 
-	// 11. Audit log mencatat PAYROLL_BANK_EXPORTED & PAYSLIP_DOWNLOADED
+	// 11. Audit log mencatat PAYROLL_BANK_EXPORTED & HR (audit.read=LIMITED) dilarang melihat log payroll (UU PDP)!
 	audBank := admin.do("GET", fmt.Sprintf("/system/audit-logs?action=PAYROLL_BANK_EXPORTED&entity_id=%s", periodID), "")
 	audBank.expect(t, 200)
 	if len(audBank.body["data"].([]any)) < 1 {
 		t.Fatalf("audit PAYROLL_BANK_EXPORTED harus tercatat")
+	}
+	hrAudBank := hrC.do("GET", "/system/audit-logs?action=PAYROLL_BANK_EXPORTED", "")
+	hrAudBank.expect(t, 200)
+	if len(hrAudBank.body["data"].([]any)) != 0 {
+		t.Fatalf("UU PDP VIOLATION: HR (audit.read=LIMITED) tidak boleh melihat log PAYROLL_BANK_EXPORTED, dapat %d", len(hrAudBank.body["data"].([]any)))
 	}
 }

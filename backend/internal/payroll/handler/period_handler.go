@@ -109,11 +109,9 @@ func (h *Handler) verifyPeriod(w http.ResponseWriter, r *http.Request) {
 	var in struct {
 		Notes string `json:"notes"`
 	}
-	if r.Body != nil && r.ContentLength != 0 {
-		if err := httpx.DecodeJSON(r, &in); err != nil {
-			httpx.Fail(w, r, err)
-			return
-		}
+	if err := httpx.DecodeOptionalJSON(r, &in); err != nil {
+		httpx.Fail(w, r, err)
+		return
 	}
 	updated, err := h.svc.VerifyPeriod(r.Context(), p, id, in.Notes)
 	if err != nil {
@@ -131,11 +129,9 @@ func (h *Handler) approvePeriod(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var in domain.PeriodDecisionInput
-	if r.Body != nil && r.ContentLength != 0 {
-		if err := httpx.DecodeJSON(r, &in); err != nil {
-			httpx.Fail(w, r, err)
-			return
-		}
+	if err := httpx.DecodeOptionalJSON(r, &in); err != nil {
+		httpx.Fail(w, r, err)
+		return
 	}
 	updated, err := h.svc.ApprovePeriod(r.Context(), p, id, in)
 	if err != nil {

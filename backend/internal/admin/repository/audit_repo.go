@@ -85,6 +85,37 @@ func buildAuditWhere(f domain.AuditFilter) (string, []any) {
 	if f.ExcludeSecurityDomains {
 		conds = append(conds, "a.entity_type NOT IN ('USER','ROLE','AUTH','PERMISSION')")
 	}
+	if f.ExcludePayrollDomains {
+		conds = append(conds, `a.entity_type NOT IN (
+			'PAYROLL_PERIOD',
+			'PAYROLL_COMPONENT',
+			'EMPLOYEE_SALARY',
+			'PAYROLL_ADJUSTMENT',
+			'PAYSLIP'
+		) AND a.action NOT IN (
+			'PAYROLL_REPORT_EXPORTED',
+			'PAYROLL_BANK_EXPORTED'
+		)`)
+	}
+	if f.ExcludeHRDomains {
+		conds = append(conds, `a.entity_type NOT IN (
+			'LEAVE',
+			'LEAVE_REQUEST',
+			'LEAVE_TYPE',
+			'LEAVE_BALANCE',
+			'ATTENDANCE',
+			'ATTENDANCE_RECORD',
+			'ATTENDANCE_CORRECTION',
+			'OVERTIME',
+			'OVERTIME_REQUEST',
+			'EMPLOYEE_DOCUMENT',
+			'HOLIDAY',
+			'WORK_SCHEDULE',
+			'APPROVAL_DELEGATION'
+		) AND a.action NOT IN (
+			'HR_REPORT_EXPORTED'
+		)`)
+	}
 	if f.ExcludeEmployeePII {
 		conds = append(conds, `a.action NOT IN (
 			'EMPLOYEE_UPDATED',

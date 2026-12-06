@@ -75,7 +75,7 @@ const PATH_CRUMB_LABELS: Record<string, string> = {
 
 const NON_ROUTABLE_CRUMBS = new Set(["/admin"]);
 
-function useCrumbs(employeesLabel: string) {
+function useCrumbs(employeesLabel: string, allowedHrefs: Set<string>) {
   const pathname = usePathname();
   const parts = pathname.split("/").filter(Boolean);
   const crumbs: { label: string; href: string; linkable: boolean }[] = [];
@@ -93,7 +93,8 @@ function useCrumbs(employeesLabel: string) {
         : part === "employees"
           ? employeesLabel
           : CRUMB_LABELS[part] ?? part;
-    crumbs.push({ label, href, linkable: !NON_ROUTABLE_CRUMBS.has(href) });
+    const isPayrollRootBlocked = href === "/payroll" && !allowedHrefs.has("/payroll");
+    crumbs.push({ label, href, linkable: !NON_ROUTABLE_CRUMBS.has(href) && !isPayrollRootBlocked });
   });
   if (crumbs.length === 0) crumbs.push({ label: "Beranda", href: "/dashboard", linkable: true });
   return crumbs;
@@ -109,12 +110,16 @@ export function AppShell({
   children: React.ReactNode;
 }) {
   const pathname = usePathname();
+  const allHrefs = navGroups.flatMap((g) => g.items.map((i) => i.href));
+  const allowedHrefSet = new Set(allHrefs);
   const empNav = navGroups.flatMap((g) => g.items).find((i) => i.href === "/employees");
-  const crumbs = useCrumbs(empNav?.label ?? "Karyawan");
+  const crumbs = useCrumbs(empNav?.label ?? "Karyawan", allowedHrefSet);
   const [collapsed, setCollapsed] = useState(false);
   const [mobileOpen, setMobileOpen] = useState(false);
   const [accountOpen, setAccountOpen] = useState(false);
   const accountRef = useRef<HTMLDivElement>(null);
+  const mobileAsideRef = useRef<HTMLElement>(null);
+  const mobileCloseRef = useRef<HTMLButtonElement>(null);
 
   useEffect(() => {
     try {
@@ -132,9 +137,33 @@ export function AppShell({
   useEffect(() => {
     if (!mobileOpen) return;
     const prev = document.body.style.overflow;
+    const prevActive = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     document.body.style.overflow = "hidden";
+    mobileCloseRef.current?.focus();
+
+    const onTrap = (e: KeyboardEvent) => {
+      if (e.key !== "Tab" || !mobileAsideRef.current) return;
+      const nodes = mobileAsideRef.current.querySelectorAll<HTMLElement>(
+        'a[href], button:not([disabled]), [tabindex]:not([tabindex="-1"])',
+      );
+      if (nodes.length === 0) return;
+      const first = nodes[0];
+      const last = nodes[nodes.length - 1];
+      if (!e.shiftKey && document.activeElement === last) {
+        e.preventDefault();
+        first.focus();
+      } else if (e.shiftKey && document.activeElement === first) {
+        e.preventDefault();
+        last.focus();
+      }
+    };
+    window.addEventListener("keydown", onTrap);
     return () => {
+      window.removeEventListener("keydown", onTrap);
       document.body.style.overflow = prev;
+      if (prevActive && document.contains(prevActive)) {
+        prevActive.focus();
+      }
     };
   }, [mobileOpen]);
 
@@ -168,7 +197,6 @@ export function AppShell({
     });
   }
 
-  const allHrefs = navGroups.flatMap((g) => g.items.map((i) => i.href));
   const isActive = (href: string) => {
     if (pathname === href) return true;
     if (!pathname.startsWith(href + "/")) return false;
@@ -176,19 +204,20 @@ export function AppShell({
   };
 
   const flatItems = navGroups.flatMap((g) => g.items);
-  const preferredMobileHrefs = ["/dashboard", "/attendance", "/leaves", "/approvals"];
+  // Tampilkan 4 shortcut utama + tombol Menu (total 5 tab proporsional di mobile bottom nav).
+  const preferredMobileHrefs = ["/dashboard", "/attendance", "/leaves", "/approvals", "/payroll", "/payroll/payslips"];
   const pickedMobile: ShellNavItem[] = [];
   for (const h of preferredMobileHrefs) {
     const found = flatItems.find((i) => i.href === h);
-    if (found && pickedMobile.length < 3) pickedMobile.push(found);
+    if (found && pickedMobile.length < 4) pickedMobile.push(found);
   }
   for (const item of flatItems) {
-    if (pickedMobile.length >= 3) break;
+    if (pickedMobile.length >= 4) break;
     if (item.href !== "/profile" && !pickedMobile.some((p) => p.href === item.href)) {
       pickedMobile.push(item);
     }
   }
-  const bottomItems: ShellNavItem[] = [...pickedMobile, { href: "/profile", label: "Akun", icon: "user" }];
+  const bottomItems: ShellNavItem[] = pickedMobile;
 
   return (
     <div className="min-h-screen bg-canvas lg:flex">
@@ -403,7 +432,10 @@ export function AppShell({
           aria-label="Menu navigasi"
         >
           <div className="absolute inset-0 animate-fade bg-zinc-950/45 backdrop-blur-[2px]" onClick={() => setMobileOpen(false)} aria-hidden="true" />
-          <aside className="animate-modal absolute left-0 top-0 flex h-full w-[290px] max-w-[85vw] flex-col border-r border-line bg-surface shadow-2xl">
+          <aside
+            ref={mobileAsideRef}
+            className="animate-modal absolute left-0 top-0 flex h-full w-[290px] max-w-[85vw] flex-col border-r border-line bg-surface shadow-2xl"
+          >
             <div className="flex h-16 items-center justify-between border-b border-line px-4">
               <Link href="/dashboard" className="flex items-center gap-3" onClick={() => setMobileOpen(false)}>
                 <BrandMark />
@@ -413,6 +445,7 @@ export function AppShell({
                 </div>
               </Link>
               <button
+                ref={mobileCloseRef}
                 type="button"
                 onClick={() => setMobileOpen(false)}
                 className="grid h-9 w-9 place-items-center rounded-xl text-muted hover:bg-subtle hover:text-ink"
@@ -438,7 +471,16 @@ export function AppShell({
                               }`}
                           >
                             <NavIcon name={item.icon} size={18} className={active ? "text-emerald-400" : "text-faint"} />
-                            <span>{item.label}</span>
+                            <span className="truncate">{item.label}</span>
+                            {item.badge && item.badge > 0 ? (
+                              <span
+                                className={`ml-auto inline-flex min-w-[20px] items-center justify-center rounded-full px-1.5 py-0.5 font-mono text-[10px] font-semibold ${
+                                  active ? "bg-emerald-500 text-white" : "bg-amber-100 text-amber-800"
+                                }`}
+                              >
+                                {item.badge > 99 ? "99+" : item.badge}
+                              </span>
+                            ) : null}
                           </Link>
                         </li>
                       );
@@ -471,10 +513,17 @@ export function AppShell({
                 <Link
                   href={item.href}
                   aria-current={active ? "page" : undefined}
-                  className={`flex min-h-14 flex-col items-center justify-center gap-1 px-1 text-[10.5px] font-medium transition-colors ${active ? "text-ink font-semibold" : "text-muted"
+                  className={`relative flex min-h-14 flex-col items-center justify-center gap-1 px-1 text-[10.5px] font-medium transition-colors ${active ? "text-ink font-semibold" : "text-muted"
                     }`}
                 >
-                  <NavIcon name={item.icon} size={19} className={active ? "text-accent" : ""} />
+                  <span className="relative">
+                    <NavIcon name={item.icon} size={19} className={active ? "text-accent" : ""} />
+                    {item.badge && item.badge > 0 ? (
+                      <span className="absolute -right-2.5 -top-1.5 inline-flex min-w-[16px] items-center justify-center rounded-full bg-amber-500 px-1 font-mono text-[9px] font-bold leading-4 text-white">
+                        {item.badge > 99 ? "99+" : item.badge}
+                      </span>
+                    ) : null}
+                  </span>
                   <span className="max-w-full truncate">{item.label}</span>
                 </Link>
               </li>

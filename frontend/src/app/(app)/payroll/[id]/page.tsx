@@ -13,7 +13,8 @@ export default async function PayrollDetailPage({ params }: { params: Promise<{ 
     <PayrollDetailClient
       periodId={id}
       currentUserId={me.id}
-      roleCode={me.role.code}
+      canBypassSoD={scopeOf(me, "system.manage") === "ALL"}
+      canManage={scopeOf(me, "payroll.manage") === "ALL"}
       canCalculate={scopeOf(me, "payroll.calculate") === "ALL"}
       canVerify={scopeOf(me, "payroll.verify") === "ALL"}
       canApprove={scopeOf(me, "payroll.approve") === "ALL"}

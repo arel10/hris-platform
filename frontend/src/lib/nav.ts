@@ -8,6 +8,8 @@ export interface NavItem {
   permission?: string;
   /** cukup memiliki salah satu permission di daftar ini */
   anyPermissions?: string[];
+  /** daftar permission dengan syarat scope spesifik (memenuhi salah satu cukup) */
+  anyPermissionScopes?: Array<{ code: string; requireAll?: boolean }>;
   /** bila true, permission wajib memiliki scope ALL */
   requireAllScope?: boolean;
   group: string;
@@ -115,7 +117,7 @@ export const NAV_ITEMS: NavItem[] = [
   {
     href: "/reports",
     label: "Laporan Strategis",
-    anyPermissions: ["report.hr", "report.payroll"],
+    anyPermissionScopes: [{ code: "report.hr" }, { code: "report.payroll", requireAll: true }],
     group: "Laporan",
     icon: "activity",
   },
@@ -132,6 +134,11 @@ export function visibleNav(
   return NAV_ITEMS.filter((n) => {
     if (n.href === "/approvals" && opts?.hasApprovalInbox) {
       return true;
+    }
+    if (n.anyPermissionScopes && n.anyPermissionScopes.length > 0) {
+      return n.anyPermissionScopes.some((rule) =>
+        rule.requireAll ? byCode.get(rule.code) === "ALL" : byCode.has(rule.code),
+      );
     }
     if (n.anyPermissions && n.anyPermissions.length > 0) {
       return n.anyPermissions.some((code) => byCode.has(code));
@@ -151,6 +158,12 @@ export function visibleNav(
       if (scope === "DIRECT_REPORTS") {
         return { ...item, label: "Tim Saya" };
       }
+    }
+    if (item.href === "/payroll/payslips" && byCode.get("payslip.read") === "SELF") {
+      return { ...item, label: "Slip Gaji Saya" };
+    }
+    if (item.href === "/reports" && byCode.get("report.hr") === "DIRECT_REPORTS" && byCode.get("report.payroll") !== "ALL") {
+      return { ...item, label: "Laporan Tim" };
     }
     return item;
   });

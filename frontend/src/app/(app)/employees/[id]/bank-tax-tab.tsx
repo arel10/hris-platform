@@ -8,7 +8,15 @@ import { Modal } from "@/components/modal";
 import { Alert, EmptyState, InfoField, SectionHeading } from "@/components/ui";
 import { IconArrowRight, IconEye, IconEyeOff, IconLock, IconPencil, IconWallet } from "@/components/icons";
 import type { BankTax } from "@/lib/types";
-import { CATEGORY_LABEL, formatIDR, type EmployeeStructureResponse } from "@/lib/payroll-types";
+import {
+  CATEGORY_LABEL,
+  TAX_METHOD_LABEL,
+  formatComponentRate,
+  formatIDR,
+  type EmployeeStructureResponse,
+  type TaxMethod,
+} from "@/lib/payroll-types";
+import { formatDateID } from "@/lib/date";
 
 interface Props {
   employeeId: string;
@@ -41,6 +49,7 @@ const EMPTY_FORM = {
 export function BankTaxTab({ employeeId, canUpdate, canReadSalary = false, canManageSalary = false }: Props) {
   const [data, setData] = useState<BankTax | null>(null);
   const [salary, setSalary] = useState<EmployeeStructureResponse | null>(null);
+  const [salaryError, setSalaryError] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [reveal, setReveal] = useState(false);
   const [editing, setEditing] = useState(false);
@@ -51,8 +60,21 @@ export function BankTaxTab({ employeeId, canUpdate, canReadSalary = false, canMa
 
   const [form, setForm] = useState(EMPTY_FORM);
 
+  // Auto-re-mask angka sensitif setelah 30 detik (UU PDP).
+  useEffect(() => {
+    if (!reveal) return;
+    const t = setTimeout(() => setReveal(false), 30_000);
+    return () => clearTimeout(t);
+  }, [reveal]);
+
   useEffect(() => {
     const ctrl = new AbortController();
+    setReveal(false);
+    setData(null);
+    setSalary(null);
+    setSalaryError(null);
+    setError(null);
+    setInfo(null);
     setLoading(true);
     api<BankTax>(`/employees/${employeeId}/bank-tax`, { signal: ctrl.signal })
       .then((res) => {
@@ -68,8 +90,14 @@ export function BankTaxTab({ employeeId, canUpdate, canReadSalary = false, canMa
       });
     if (canReadSalary) {
       api<EmployeeStructureResponse>(`/payroll/employees/${employeeId}/structure`, { signal: ctrl.signal })
-        .then((res) => setSalary(res.data))
-        .catch(() => {});
+        .then((res) => {
+          setSalary(res.data);
+          setSalaryError(null);
+        })
+        .catch((e) => {
+          if (e instanceof DOMException && e.name === "AbortError") return;
+          setSalaryError(e instanceof ApiError ? e.message : "Gagal memuat struktur gaji karyawan.");
+        });
     }
     return () => ctrl.abort();
   }, [employeeId, canReadSalary]);
@@ -132,6 +160,10 @@ export function BankTaxTab({ employeeId, canUpdate, canReadSalary = false, canMa
     );
   }
 
+  const hasSensitiveData = Boolean(
+    data && (data.account_number || data.npwp || data.bpjs_kesehatan_no || data.bpjs_ketenagakerjaan_no),
+  );
+
   return (
     <div className="space-y-4">
       <Alert tone="info" title="Data terenkripsi">
@@ -151,15 +183,17 @@ export function BankTaxTab({ employeeId, canUpdate, canReadSalary = false, canMa
           title="Rekening bank, pajak &amp; BPJS"
           description={
             data?.updated_at
-              ? `Terakhir diperbarui ${data.updated_at.slice(0, 10)}.`
+              ? `Terakhir diperbarui ${formatDateID(data.updated_at)}.${reveal ? " Angka akan disembunyikan otomatis dalam 30 detik." : ""}`
               : "Lengkapi data payroll dan kewajiban pajak karyawan."
           }
         />
         <div className="flex flex-wrap items-center gap-2">
-          <button type="button" className="btn-secondary btn-sm" onClick={() => setReveal((v) => !v)}>
-            {reveal ? <IconEyeOff size={15} /> : <IconEye size={15} />}
-            {reveal ? "Sembunyikan angka" : "Tampilkan angka"}
-          </button>
+          {hasSensitiveData && (
+            <button type="button" className="btn-secondary btn-sm" onClick={() => setReveal((v) => !v)}>
+              {reveal ? <IconEyeOff size={15} /> : <IconEye size={15} />}
+              {reveal ? "Sembunyikan angka" : "Tampilkan angka"}
+            </button>
+          )}
           {canUpdate && (
             <button type="button" className="btn-primary btn-sm" onClick={startEdit}>
               <IconPencil size={15} />
@@ -185,7 +219,10 @@ export function BankTaxTab({ employeeId, canUpdate, canReadSalary = false, canMa
               />
               <InfoField label="Nomor rekening" value={maskValue(data.account_number, reveal)} mono />
               <InfoField label="Nama pemilik rekening" value={data.account_holder_name || "Belum diisi"} />
-              <InfoField label="Metode PPh 21" value={data.tax_method || "GROSS"} mono />
+              <InfoField
+                label="Metode PPh 21"
+                value={TAX_METHOD_LABEL[(data.tax_method || "GROSS") as TaxMethod] ?? data.tax_method ?? "Gross"}
+              />
             </dl>
           </section>
 
@@ -231,12 +268,14 @@ export function BankTaxTab({ employeeId, canUpdate, canReadSalary = false, canMa
           <div className="flex flex-wrap items-center justify-between gap-3 border-b border-line pb-4">
             <div>
               <h3 className="text-[15px] font-semibold text-ink">Struktur Gaji Aktif</h3>
-              <p className="text-xs text-muted">
-                Total upah tetap dasar lembur PP 35/2021 &amp; BPJS:{" "}
-                <span className="font-mono font-semibold text-ink">
-                  {formatIDR(salary?.total_fixed_wage ?? 0)}
-                </span>
-              </p>
+              {!salaryError && (
+                <p className="text-xs text-muted">
+                  Total upah tetap dasar lembur PP 35/2021 &amp; BPJS:{" "}
+                  <span className="font-mono font-semibold text-ink">
+                    {salary ? formatIDR(salary.total_fixed_wage) : "—"}
+                  </span>
+                </p>
+              )}
             </div>
             {canManageSalary && (
               <Link href="/payroll/components?tab=structures" className="btn-secondary btn-sm">
@@ -245,7 +284,11 @@ export function BankTaxTab({ employeeId, canUpdate, canReadSalary = false, canMa
               </Link>
             )}
           </div>
-          {!salary || salary.active.length === 0 ? (
+          {salaryError ? (
+            <Alert tone="danger" title="Gagal memuat struktur gaji" className="mt-4">
+              {salaryError}
+            </Alert>
+          ) : !salary || salary.active.length === 0 ? (
             <p className="mt-4 text-xs text-muted">Belum ada komponen gaji aktif yang ditetapkan untuk karyawan ini.</p>
           ) : (
             <ul className="mt-3 divide-y divide-line">
@@ -254,11 +297,11 @@ export function BankTaxTab({ employeeId, canUpdate, canReadSalary = false, canMa
                   <div>
                     <p className="font-medium text-ink">{it.component_name}</p>
                     <p className="text-[11px] text-muted">
-                      {CATEGORY_LABEL[it.category]} · Efektif {it.effective_start_date}
+                      {CATEGORY_LABEL[it.category]} · Efektif {formatDateID(it.effective_start_date)}
                     </p>
                   </div>
                   <span className="font-mono font-semibold tabular-nums text-ink">
-                    {formatIDR(it.amount_or_rate)}
+                    {formatComponentRate(it.amount_or_rate, it.calculation_type)}
                   </span>
                 </li>
               ))}
@@ -304,6 +347,7 @@ export function BankTaxTab({ employeeId, canUpdate, canReadSalary = false, canMa
                 <label className="label" htmlFor="bt-bcode">Kode bank (opsional)</label>
                 <input
                   id="bt-bcode"
+                  inputMode="numeric"
                   className="input font-mono"
                   placeholder="008 / 014"
                   value={form.bank_code}
@@ -314,6 +358,7 @@ export function BankTaxTab({ employeeId, canUpdate, canReadSalary = false, canMa
                 <label className="label" htmlFor="bt-acc">Nomor rekening *</label>
                 <input
                   id="bt-acc"
+                  inputMode="numeric"
                   className="input font-mono"
                   required
                   placeholder="4–30 digit angka"
@@ -341,6 +386,7 @@ export function BankTaxTab({ employeeId, canUpdate, canReadSalary = false, canMa
                 <label className="label" htmlFor="bt-npwp">NPWP</label>
                 <input
                   id="bt-npwp"
+                  inputMode="numeric"
                   className="input font-mono"
                   placeholder="15/16 digit, opsional"
                   value={form.npwp}
@@ -383,6 +429,7 @@ export function BankTaxTab({ employeeId, canUpdate, canReadSalary = false, canMa
                 <label className="label" htmlFor="bt-kes">No. BPJS Kesehatan</label>
                 <input
                   id="bt-kes"
+                  inputMode="numeric"
                   className="input font-mono"
                   value={form.bpjs_kesehatan_no}
                   onChange={(e) => setForm({ ...form, bpjs_kesehatan_no: e.target.value })}
@@ -392,6 +439,7 @@ export function BankTaxTab({ employeeId, canUpdate, canReadSalary = false, canMa
                 <label className="label" htmlFor="bt-ket">No. BPJS Ketenagakerjaan</label>
                 <input
                   id="bt-ket"
+                  inputMode="numeric"
                   className="input font-mono"
                   value={form.bpjs_ketenagakerjaan_no}
                   onChange={(e) => setForm({ ...form, bpjs_ketenagakerjaan_no: e.target.value })}

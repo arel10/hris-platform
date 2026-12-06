@@ -120,6 +120,29 @@ func DecodeJSON(r *http.Request, dst any) error {
 	return nil
 }
 
+// DecodeOptionalJSON membaca body JSON opsional (mendukung body kosong pada HTTP/1.1 maupun HTTP/2).
+func DecodeOptionalJSON(r *http.Request, dst any) error {
+	if r.Body == nil || r.ContentLength == 0 {
+		return nil
+	}
+	r.Body = http.MaxBytesReader(nil, r.Body, 1<<20)
+	dec := json.NewDecoder(r.Body)
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(dst); err != nil {
+		if errors.Is(err, io.EOF) {
+			return nil
+		}
+		if _, ok := errors.AsType[*http.MaxBytesError](err); ok {
+			return NewError(http.StatusRequestEntityTooLarge, "PAYLOAD_TOO_LARGE", "Ukuran permintaan melebihi batas maksimal 1 MB.")
+		}
+		return Validation(Detail{Field: "body", Issue: "JSON tidak valid"})
+	}
+	if err := dec.Decode(&struct{}{}); err != io.EOF {
+		return Validation(Detail{Field: "body", Issue: "JSON tidak valid"})
+	}
+	return nil
+}
+
 // ---------- Helpers ----------
 
 func newRequestID() string {

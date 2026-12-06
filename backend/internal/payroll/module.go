@@ -1,6 +1,8 @@
 package payroll
 
 import (
+	"context"
+	"log/slog"
 	"net/http"
 	"time"
 
@@ -25,6 +27,13 @@ type Module struct {
 func New(pool *pgxpool.Pool, auditLog *audit.Logger, cipher domain.Cipher, objStore storage.ObjectStore, notifier domain.Notifier, frontendURL string, mw *rbac.Middleware) *Module {
 	repo := repository.NewPostgres(pool, auditLog)
 	svc := service.New(repo, cipher, objStore, notifier, frontendURL, nil)
+	recoverCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	if n, err := svc.RecoverStaleCalculations(recoverCtx); err != nil {
+		slog.Warn("gagal memeriksa periode payroll CALCULATING yatim saat startup", "err", err)
+	} else if n > 0 {
+		slog.Warn("memulihkan periode payroll CALCULATING yatim ke DRAFT saat startup", "count", n)
+	}
+	cancel()
 	heavyLimit := httpx.NewRateLimiter(15, time.Minute)
 	h := handler.New(svc, mw, heavyLimit)
 	return &Module{Service: svc, Handler: h, heavyLimit: heavyLimit}

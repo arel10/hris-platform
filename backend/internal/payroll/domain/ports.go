@@ -23,8 +23,8 @@ type Repository interface {
 	UpdateComponent(ctx context.Context, id uuid.UUID, in ComponentInput) (*PayrollComponent, error)
 
 	// Struktur gaji individu (effective dating)
-	ListSalarySummaries(ctx context.Context, search string, departmentID *uuid.UUID) ([]SalaryStructureSummary, error)
-	GetEmployeeStructure(ctx context.Context, employeeID uuid.UUID) (*EmployeeStructureResponse, error)
+	ListSalarySummaries(ctx context.Context, scope rbac.ResolvedScope, search string, departmentID *uuid.UUID, includeRecentResigned bool) ([]SalaryStructureSummary, error)
+	GetEmployeeStructure(ctx context.Context, scope rbac.ResolvedScope, employeeID uuid.UUID) (*EmployeeStructureResponse, error)
 	ReplaceEmployeeStructure(ctx context.Context, employeeID, actor uuid.UUID, in UpdateSalaryStructureInput) error
 
 	// Periode payroll & status transitions
@@ -33,13 +33,15 @@ type Repository interface {
 	GetPeriodByIDForUpdate(ctx context.Context, id uuid.UUID) (*PayrollPeriod, error)
 	GetPreviousPeriod(ctx context.Context, beforeCode string) (*PayrollPeriod, error)
 	CreatePeriod(ctx context.Context, actor uuid.UUID, in CreatePeriodInput) (*PayrollPeriod, error)
-	SetPeriodCalculating(ctx context.Context, id uuid.UUID) error
+	SetPeriodCalculating(ctx context.Context, id uuid.UUID, staleBefore time.Time) error
+	RecoverStaleCalculatingPeriods(ctx context.Context, staleBefore time.Time) (int64, error)
 	SetPeriodCalculationFailed(ctx context.Context, id uuid.UUID, errMsg string) error
 	FinalizePeriodCalculation(ctx context.Context, periodID uuid.UUID, records []PayrollRecord) (*PayrollPeriod, error)
+	ListShortfallEmployeeCodes(ctx context.Context, periodID uuid.UUID) ([]string, error)
 	UpdatePeriodVerified(ctx context.Context, id, verifier uuid.UUID, notes string) (*PayrollPeriod, error)
 	UpdatePeriodApproved(ctx context.Context, id, approver uuid.UUID, notes string) (*PayrollPeriod, error)
 	UpdatePeriodRejectedToCalculated(ctx context.Context, id uuid.UUID, notes string) (*PayrollPeriod, error)
-	LockPeriodAndInsertPayslips(ctx context.Context, id, locker uuid.UUID, slips []Payslip, appliedAdjIDs []uuid.UUID) (*PayrollPeriod, error)
+	LockPeriodAndInsertPayslips(ctx context.Context, id, locker uuid.UUID, approver *uuid.UUID, slips []Payslip) (*PayrollPeriod, int, error)
 
 	// Data batch kalkulasi (tanpa N+1)
 	GetDefaultWorkDays(ctx context.Context) ([]int16, error)
@@ -57,11 +59,11 @@ type Repository interface {
 	ListBankTransferRows(ctx context.Context, periodID uuid.UUID) ([]BankTransferRow, error)
 
 	// Payslips
-	ListPayslips(ctx context.Context, scope rbac.ResolvedScope, f PayslipFilter) ([]Payslip, error)
+	ListPayslips(ctx context.Context, scope rbac.ResolvedScope, f PayslipFilter, page httpx.PageRequest) ([]Payslip, int, error)
 	GetPayslipByID(ctx context.Context, scope rbac.ResolvedScope, id uuid.UUID) (*Payslip, error)
 
 	// Adjustments
-	ListAdjustments(ctx context.Context, periodID *uuid.UUID, status string) ([]PayrollAdjustment, error)
+	ListAdjustments(ctx context.Context, periodID *uuid.UUID, status string, page httpx.PageRequest) ([]PayrollAdjustment, int, error)
 	CreateAdjustment(ctx context.Context, actor uuid.UUID, in AdjustmentInput) (*PayrollAdjustment, error)
 	CancelAdjustment(ctx context.Context, id uuid.UUID) (*PayrollAdjustment, error)
 }

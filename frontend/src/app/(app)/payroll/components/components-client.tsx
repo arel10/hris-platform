@@ -1,14 +1,15 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { useSearchParams } from "next/navigation";
 import { api, ApiError } from "@/lib/api";
 import { Alert, Avatar, EmptyState, PageHeader, StatusBadge, TableSkeleton } from "@/components/ui";
 import { Modal } from "@/components/modal";
 import { Drawer } from "@/components/drawer";
 import { FormError } from "@/components/auth-shell";
-import { localDateISO } from "@/lib/date";
+import { formatDateID, localDateISO } from "@/lib/date";
 import {
+  IconEye,
   IconPencil,
   IconPlus,
   IconSearch,
@@ -21,7 +22,9 @@ import {
   CALC_TYPE_LABEL,
   CATEGORY_LABEL,
   TAX_METHOD_LABEL,
+  formatComponentRate,
   formatIDR,
+  isPercentageCalcType,
   type CalculationType,
   type ComponentCategory,
   type EmployeeStructureResponse,
@@ -33,6 +36,12 @@ import {
 
 type Tab = "structures" | "components" | "adjustments";
 
+function parseValidTab(raw: string | null, canAdjustments: boolean): Tab {
+  if (raw === "components") return "components";
+  if (raw === "adjustments" && canAdjustments) return "adjustments";
+  return "structures";
+}
+
 const EMPTY_COMP = {
   code: "",
   name: "",
@@ -40,9 +49,9 @@ const EMPTY_COMP = {
   calculation_type: "FIXED" as CalculationType,
   is_fixed_wage: false,
   is_taxable: true,
-  default_value: 0,
+  default_value: "0",
   cap_amount: "",
-  sort_order: 100,
+  sort_order: "100",
   is_active: true,
 };
 
@@ -56,17 +65,24 @@ export function ComponentsClient({
   canAdjustments: boolean;
 }) {
   const sp = useSearchParams();
-  const initialTab = (sp.get("tab") as Tab) || "structures";
-  const [tab, setTab] = useState<Tab>(
-    initialTab === "adjustments" && !canAdjustments ? "structures" : initialTab,
-  );
+  const urlTab = sp.get("tab");
+  const [tab, setTab] = useState<Tab>(() => parseValidTab(urlTab, canAdjustments));
+
+  useEffect(() => {
+    if (urlTab !== null) {
+      setTab(parseValidTab(urlTab, canAdjustments));
+    }
+  }, [urlTab, canAdjustments]);
 
   const [components, setComponents] = useState<PayrollComponent[]>([]);
   const [summaries, setSummaries] = useState<SalaryStructureSummary[]>([]);
+  const [allRoster, setAllRoster] = useState<SalaryStructureSummary[]>([]);
   const [adjustments, setAdjustments] = useState<PayrollAdjustment[]>([]);
   const [periods, setPeriods] = useState<PayrollPeriod[]>([]);
   const [search, setSearch] = useState("");
+  const [debouncedSearch, setDebouncedSearch] = useState("");
   const [loading, setLoading] = useState(true);
+  const [structListLoading, setStructListLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [info, setInfo] = useState<string | null>(null);
 
@@ -78,15 +94,18 @@ export function ComponentsClient({
   const [compForm, setCompForm] = useState(EMPTY_COMP);
 
   // Drawer Struktur Gaji Karyawan
+  const [drawerOpen, setDrawerOpen] = useState(false);
   const [structDrawer, setStructDrawer] = useState<EmployeeStructureResponse | null>(null);
   const [structLoading, setStructLoading] = useState(false);
+  const drawerAbortRef = useRef<AbortController | null>(null);
   const [structTab, setStructTab] = useState<"active" | "history">("active");
   const [effDate, setEffDate] = useState(() => localDateISO());
   const [structNotes, setStructNotes] = useState("");
   const [structAmounts, setStructAmounts] = useState<Record<string, string>>({});
 
-  // Modal Tambah Adjustment / Rapel
+  // Modal Tambah Adjustment / Rapel + Modal Konfirmasi Batalkan
   const [adjModal, setAdjModal] = useState(false);
+  const [cancelTarget, setCancelTarget] = useState<PayrollAdjustment | null>(null);
   const [adjForm, setAdjForm] = useState({
     employee_id: "",
     reference_period_id: "",
@@ -100,21 +119,32 @@ export function ComponentsClient({
   const [busy, setBusy] = useState(false);
   const [modalErr, setModalErr] = useState<string | null>(null);
 
-  const load = useCallback(
+  useEffect(() => {
+    const t = setTimeout(() => setDebouncedSearch(search.trim()), 300);
+    return () => clearTimeout(t);
+  }, [search]);
+
+  useEffect(() => {
+    return () => {
+      drawerAbortRef.current?.abort();
+    };
+  }, []);
+
+  // Fetch metadata statis (components, adjustments, periods, dan roster lengkap tak terfilter untuk modal Adjustment).
+  const loadStatic = useCallback(
     async (signal?: AbortSignal) => {
       setLoading(true);
       try {
         const reqs: Promise<unknown>[] = [
           api<PayrollComponent[]>("/payroll/components", { signal }).then((r) => setComponents(r.data)),
-          api<SalaryStructureSummary[]>(
-            `/payroll/employees/structures${search.trim() ? `?q=${encodeURIComponent(search.trim())}` : ""}`,
-            { signal },
-          ).then((r) => setSummaries(r.data)),
         ];
         if (canAdjustments) {
           reqs.push(
-            api<PayrollAdjustment[]>("/payroll/adjustments", { signal }).then((r) => setAdjustments(r.data)),
+            api<PayrollAdjustment[]>("/payroll/adjustments?per_page=100", { signal }).then((r) => setAdjustments(r.data)),
             api<PayrollPeriod[]>("/payroll/periods", { signal }).then((r) => setPeriods(r.data)),
+            api<SalaryStructureSummary[]>("/payroll/employees/structures?include_recent_resigned=true", { signal }).then((r) =>
+              setAllRoster(r.data),
+            ),
           );
         }
         await Promise.all(reqs);
@@ -126,14 +156,39 @@ export function ComponentsClient({
         if (!signal?.aborted) setLoading(false);
       }
     },
-    [search, canAdjustments],
+    [canAdjustments],
+  );
+
+  // Fetch daftar struktur gaji terfilter secara terpisah agar mengetik pencarian tidak me-reload seluruh tab lain.
+  const loadSummaries = useCallback(
+    async (signal?: AbortSignal) => {
+      setStructListLoading(true);
+      try {
+        const q = debouncedSearch ? `?q=${encodeURIComponent(debouncedSearch)}` : "";
+        const res = await api<SalaryStructureSummary[]>(`/payroll/employees/structures${q}`, { signal });
+        setSummaries(res.data);
+        setError(null);
+      } catch (e) {
+        if (e instanceof DOMException && e.name === "AbortError") return;
+        setError(e instanceof ApiError ? e.message : "Gagal memuat struktur gaji karyawan.");
+      } finally {
+        if (!signal?.aborted) setStructListLoading(false);
+      }
+    },
+    [debouncedSearch],
   );
 
   useEffect(() => {
     const ctrl = new AbortController();
-    load(ctrl.signal);
+    loadStatic(ctrl.signal);
     return () => ctrl.abort();
-  }, [load]);
+  }, [loadStatic]);
+
+  useEffect(() => {
+    const ctrl = new AbortController();
+    loadSummaries(ctrl.signal);
+    return () => ctrl.abort();
+  }, [loadSummaries]);
 
   function openEditComp(c: PayrollComponent) {
     setCompForm({
@@ -143,9 +198,9 @@ export function ComponentsClient({
       calculation_type: c.calculation_type,
       is_fixed_wage: c.is_fixed_wage,
       is_taxable: c.is_taxable,
-      default_value: c.default_value,
+      default_value: String(c.default_value),
       cap_amount: c.cap_amount ? String(c.cap_amount) : "",
-      sort_order: c.sort_order,
+      sort_order: String(c.sort_order),
       is_active: c.is_active,
     });
     setModalErr(null);
@@ -154,15 +209,32 @@ export function ComponentsClient({
 
   async function saveComp(e: React.FormEvent) {
     e.preventDefault();
-    setBusy(true);
     setModalErr(null);
+    const defVal = compForm.default_value.trim() === "" ? 0 : Number(compForm.default_value);
+    const capVal = compForm.cap_amount.trim() === "" ? null : Number(compForm.cap_amount);
+    const sortVal = compForm.sort_order.trim() === "" ? 100 : Math.round(Number(compForm.sort_order));
+    if (!Number.isFinite(defVal) || defVal < 0) {
+      setModalErr("Nilai default harus berupa angka valid (>= 0).");
+      return;
+    }
+    if (capVal !== null && (!Number.isFinite(capVal) || capVal <= 0)) {
+      setModalErr("Batas atas (cap) harus lebih besar dari 0 atau dikosongkan.");
+      return;
+    }
+    if (!Number.isFinite(sortVal) || sortVal < 0 || sortVal > 10000) {
+      setModalErr("Urutan tampilan harus di antara 0 dan 10000.");
+      return;
+    }
+
+    setBusy(true);
     setInfo(null);
     try {
       const payload = {
         ...compForm,
-        default_value: Number(compForm.default_value) || 0,
-        cap_amount: compForm.cap_amount.trim() ? Number(compForm.cap_amount) : null,
-        sort_order: Number(compForm.sort_order) || 100,
+        is_fixed_wage: compForm.category === "EARNING" ? compForm.is_fixed_wage : false,
+        default_value: defVal,
+        cap_amount: capVal,
+        sort_order: sortVal,
       };
       if (compModal.edit) {
         await api(`/payroll/components/${compModal.edit.id}`, { method: "PATCH", body: payload });
@@ -172,7 +244,7 @@ export function ComponentsClient({
         setInfo(`Komponen ${compForm.name} berhasil ditambahkan.`);
       }
       setCompModal({ open: false, edit: null });
-      await load();
+      await loadStatic();
     } catch (err) {
       setModalErr(err instanceof ApiError ? (err.details[0]?.issue ?? err.message) : "Gagal menyimpan komponen.");
     } finally {
@@ -180,12 +252,27 @@ export function ComponentsClient({
     }
   }
 
+  function closeStructDrawer() {
+    if (busy) return;
+    drawerAbortRef.current?.abort();
+    drawerAbortRef.current = null;
+    setDrawerOpen(false);
+    setStructLoading(false);
+    setStructDrawer(null);
+  }
+
   async function openEmployeeStruct(empId: string) {
+    drawerAbortRef.current?.abort();
+    const ctrl = new AbortController();
+    drawerAbortRef.current = ctrl;
+    setDrawerOpen(true);
+    setStructDrawer(null);
     setStructLoading(true);
     setModalErr(null);
     setStructTab("active");
     try {
-      const res = await api<EmployeeStructureResponse>(`/payroll/employees/${empId}/structure`);
+      const res = await api<EmployeeStructureResponse>(`/payroll/employees/${empId}/structure`, { signal: ctrl.signal });
+      if (ctrl.signal.aborted) return;
       setStructDrawer(res.data);
       const map: Record<string, string> = {};
       for (const a of res.data.active) {
@@ -195,33 +282,58 @@ export function ComponentsClient({
       setEffDate(localDateISO());
       setStructNotes("");
     } catch (e) {
+      if (e instanceof DOMException && e.name === "AbortError") return;
+      setDrawerOpen(false);
       setError(e instanceof ApiError ? e.message : "Gagal memuat struktur gaji karyawan.");
     } finally {
-      setStructLoading(false);
+      if (!ctrl.signal.aborted) setStructLoading(false);
     }
   }
 
   async function saveEmployeeStruct(e: React.FormEvent) {
     e.preventDefault();
     if (!structDrawer) return;
-    setBusy(true);
     setModalErr(null);
+
+    const parsedItems: Array<{ component_id: string; amount_or_rate: number }> = [];
+    for (const [component_id, rawVal] of Object.entries(structAmounts)) {
+      const trimmed = rawVal.trim();
+      if (trimmed === "") continue;
+      const num = Number(trimmed);
+      if (!Number.isFinite(num) || num < 0) {
+        setModalErr("Terdapat nilai komponen gaji yang tidak valid. Masukkan angka >= 0.");
+        return;
+      }
+      if (num > 0) {
+        parsedItems.push({ component_id, amount_or_rate: num });
+      }
+    }
+
+    // Lindungi terhadap penghapusan Gaji Pokok yang tidak disengaja
+    const basicComp = components.find((c) => c.code === "BASIC_SALARY");
+    if (basicComp) {
+      const hadBasic = structDrawer.active.some((a) => a.component_id === basicComp.id && a.amount_or_rate > 0);
+      const hasBasicNow = parsedItems.some((it) => it.component_id === basicComp.id && it.amount_or_rate > 0);
+      if (hadBasic && !hasBasicNow) {
+        setModalErr("Gaji Pokok (BASIC_SALARY) tidak boleh dikosongkan menjadi 0. Masukkan nominal Gaji Pokok yang berlaku.");
+        return;
+      }
+    }
+
+    setBusy(true);
     setInfo(null);
     try {
-      const items = Object.entries(structAmounts)
-        .map(([component_id, val]) => ({ component_id, amount_or_rate: Number(val) || 0 }))
-        .filter((it) => it.amount_or_rate > 0);
       await api(`/payroll/employees/${structDrawer.employee_id}/structure`, {
         method: "PUT",
         body: {
           effective_start_date: effDate,
           notes: structNotes,
-          items,
+          items: parsedItems,
         },
       });
-      setInfo(`Struktur gaji ${structDrawer.full_name} berhasil diperbarui (efektif ${effDate}).`);
-      setStructDrawer(null);
-      await load();
+      setInfo(`Struktur gaji ${structDrawer.full_name} berhasil diperbarui (efektif ${formatDateID(effDate)}).`);
+      closeStructDrawer();
+      await loadSummaries();
     } catch (err) {
       setModalErr(err instanceof ApiError ? (err.details[0]?.issue ?? err.message) : "Gagal menyimpan struktur gaji.");
     } finally {
@@ -231,8 +343,13 @@ export function ComponentsClient({
 
   async function saveAdjustment(e: React.FormEvent) {
     e.preventDefault();
-    setBusy(true);
     setModalErr(null);
+    const amtNum = Number(adjForm.amount);
+    if (!Number.isFinite(amtNum) || amtNum < 1) {
+      setModalErr("Nominal adjustment harus berupa angka minimal Rp 1.");
+      return;
+    }
+    setBusy(true);
     setInfo(null);
     try {
       await api("/payroll/adjustments", {
@@ -243,7 +360,7 @@ export function ComponentsClient({
           applied_period_id: adjForm.applied_period_id || null,
           adjustment_type: adjForm.adjustment_type,
           is_taxable: adjForm.is_taxable,
-          amount: Math.round(Number(adjForm.amount) || 0),
+          amount: Math.round(amtNum),
           reason: adjForm.reason,
         },
       });
@@ -258,7 +375,7 @@ export function ComponentsClient({
         reason: "",
       });
       setInfo("Adjustment / rapel berhasil dicatat dan akan otomatis diterapkan pada periode target.");
-      await load();
+      await loadStatic();
     } catch (err) {
       setModalErr(err instanceof ApiError ? (err.details[0]?.issue ?? err.message) : "Gagal menyimpan adjustment.");
     } finally {
@@ -266,15 +383,18 @@ export function ComponentsClient({
     }
   }
 
-  async function cancelAdj(id: string) {
+  async function confirmCancelAdj() {
+    if (!cancelTarget) return;
     setBusy(true);
+    setModalErr(null);
     setError(null);
     try {
-      await api(`/payroll/adjustments/${id}/cancel`, { method: "PATCH" });
-      setInfo("Adjustment berhasil dibatalkan.");
-      await load();
+      await api(`/payroll/adjustments/${cancelTarget.id}/cancel`, { method: "PATCH" });
+      setInfo(`Adjustment untuk ${cancelTarget.employee_name} berhasil dibatalkan.`);
+      setCancelTarget(null);
+      await loadStatic();
     } catch (e) {
-      setError(e instanceof ApiError ? e.message : "Gagal membatalkan adjustment.");
+      setModalErr(e instanceof ApiError ? e.message : "Gagal membatalkan adjustment.");
     } finally {
       setBusy(false);
     }
@@ -392,7 +512,7 @@ export function ComponentsClient({
       </section>
 
       {/* Tab Content */}
-      <section className={`table-shell transition-opacity ${loading ? "opacity-70" : ""}`}>
+      <section className={`table-shell transition-opacity ${loading || structListLoading ? "opacity-70" : ""}`}>
         <div className="overflow-x-auto">
           {tab === "structures" ? (
             <table className="table-stack w-full min-w-[820px] text-left max-md:min-w-0">
@@ -408,12 +528,15 @@ export function ComponentsClient({
                 </tr>
               </thead>
               <tbody className="divide-y divide-line/80">
-                {loading && summaries.length === 0 ? (
+                {structListLoading && summaries.length === 0 ? (
                   <TableSkeleton cols={7} rows={5} />
                 ) : summaries.length === 0 ? (
                   <tr>
                     <td colSpan={7} className="table-stack-plain">
-                      <EmptyState icon={<IconUsers size={22} />} title="Belum ada karyawan aktif" />
+                      <EmptyState
+                        icon={<IconUsers size={22} />}
+                        title={debouncedSearch ? "Tidak ada karyawan yang cocok" : "Belum ada karyawan aktif"}
+                      />
                     </td>
                   </tr>
                 ) : (
@@ -446,8 +569,8 @@ export function ComponentsClient({
                         {formatIDR(s.total_fixed_wage)}
                         <p className="text-[11px] font-normal text-muted">{s.component_count} komponen</p>
                       </td>
-                      <td className="td-cell font-mono text-xs text-muted" data-label="Efektif">
-                        {s.last_effective_date ?? "Belum diatur"}
+                      <td className="td-cell text-xs text-muted" data-label="Efektif">
+                        {s.last_effective_date ? formatDateID(s.last_effective_date) : "Belum diatur"}
                       </td>
                       <td className="td-cell text-right" data-label="Aksi">
                         <button
@@ -455,7 +578,7 @@ export function ComponentsClient({
                           onClick={() => openEmployeeStruct(s.employee_id)}
                           className="inline-flex items-center gap-1 text-xs font-semibold text-accent hover:underline underline-offset-4"
                         >
-                          <IconPencil size={13} /> {canManage ? "Atur Gaji" : "Lihat"}
+                          {canManage ? <IconPencil size={13} /> : <IconEye size={13} />} {canManage ? "Atur Gaji" : "Lihat"}
                         </button>
                       </td>
                     </tr>
@@ -477,67 +600,75 @@ export function ComponentsClient({
                 </tr>
               </thead>
               <tbody className="divide-y divide-line/80">
-                {components.map((c) => (
-                  <tr key={c.id} className="transition-colors hover:bg-subtle/50">
-                    <td className="td-cell" data-label="Komponen">
-                      <p className="font-medium text-ink">{c.name}</p>
-                      <p className="font-mono text-[11px] text-muted">
-                        {c.code} {c.is_system ? "· Sistem" : ""}
-                      </p>
+                {loading && components.length === 0 ? (
+                  <TableSkeleton cols={canConfig ? 7 : 6} rows={5} />
+                ) : components.length === 0 ? (
+                  <tr>
+                    <td colSpan={canConfig ? 7 : 6} className="table-stack-plain">
+                      <EmptyState icon={<IconSliders size={22} />} title="Belum ada komponen gaji" />
                     </td>
-                    <td className="td-cell" data-label="Kategori">
-                      <span
-                        className={
-                          c.category === "EARNING"
-                            ? "badge-success"
-                            : c.category === "DEDUCTION"
-                              ? "badge-warning"
-                              : "badge-info"
-                        }
-                      >
-                        {CATEGORY_LABEL[c.category]}
-                      </span>
-                    </td>
-                    <td className="td-cell text-xs text-muted" data-label="Kalkulasi">
-                      {CALC_TYPE_LABEL[c.calculation_type]}
-                    </td>
-                    <td className="td-cell text-right font-mono text-xs tabular-nums text-ink" data-label="Default">
-                      {c.calculation_type === "STATUTORY_BPJS" ||
-                      c.calculation_type === "PERCENTAGE_BASE" ||
-                      c.calculation_type === "PERCENTAGE_GROSS"
-                        ? `${c.default_value}%`
-                        : c.default_value > 0
-                          ? formatIDR(c.default_value)
-                          : "—"}
-                      {c.cap_amount ? <p className="text-[11px] text-muted">Cap: {formatIDR(c.cap_amount)}</p> : null}
-                    </td>
-                    <td className="td-cell" data-label="Atribut">
-                      <div className="flex flex-wrap gap-1">
-                        {c.is_fixed_wage && <span className="badge-brand text-[10px]">Upah Tetap</span>}
-                        {c.is_taxable && <span className="badge-neutral text-[10px]">Kena PPh 21</span>}
-                      </div>
-                    </td>
-                    <td className="td-cell" data-label="Status">
-                      <StatusBadge tone={c.is_active ? "success" : "neutral"} dot>
-                        {c.is_active ? "Aktif" : "Nonaktif"}
-                      </StatusBadge>
-                    </td>
-                    {canConfig && (
-                      <td className="td-cell text-right" data-label="Aksi">
-                        <button
-                          type="button"
-                          onClick={() => openEditComp(c)}
-                          className="inline-flex items-center gap-1 text-xs font-medium text-accent hover:underline underline-offset-4"
-                        >
-                          <IconPencil size={13} /> Ubah
-                        </button>
-                      </td>
-                    )}
                   </tr>
-                ))}
+                ) : (
+                  components.map((c) => (
+                    <tr key={c.id} className="transition-colors hover:bg-subtle/50">
+                      <td className="td-cell" data-label="Komponen">
+                        <p className="font-medium text-ink">{c.name}</p>
+                        <p className="font-mono text-[11px] text-muted">
+                          {c.code} {c.is_system ? "· Sistem" : ""}
+                        </p>
+                      </td>
+                      <td className="td-cell" data-label="Kategori">
+                        <span
+                          className={
+                            c.category === "EARNING"
+                              ? "badge-success"
+                              : c.category === "DEDUCTION"
+                                ? "badge-warning"
+                                : "badge-info"
+                          }
+                        >
+                          {CATEGORY_LABEL[c.category]}
+                        </span>
+                      </td>
+                      <td className="td-cell text-xs text-muted" data-label="Kalkulasi">
+                        {CALC_TYPE_LABEL[c.calculation_type]}
+                      </td>
+                      <td className="td-cell text-right font-mono text-xs tabular-nums text-ink" data-label="Default">
+                        {isPercentageCalcType(c.calculation_type)
+                          ? formatComponentRate(c.default_value, c.calculation_type)
+                          : c.default_value > 0
+                            ? formatIDR(c.default_value)
+                            : "—"}
+                        {c.cap_amount ? <p className="text-[11px] text-muted">Cap: {formatIDR(c.cap_amount)}</p> : null}
+                      </td>
+                      <td className="td-cell" data-label="Atribut">
+                        <div className="flex flex-wrap gap-1">
+                          {c.is_fixed_wage && <span className="badge-brand text-[10px]">Upah Tetap</span>}
+                          {c.is_taxable && <span className="badge-neutral text-[10px]">Kena PPh 21</span>}
+                        </div>
+                      </td>
+                      <td className="td-cell" data-label="Status">
+                        <StatusBadge tone={c.is_active ? "success" : "neutral"} dot>
+                          {c.is_active ? "Aktif" : "Nonaktif"}
+                        </StatusBadge>
+                      </td>
+                      {canConfig && (
+                        <td className="td-cell text-right" data-label="Aksi">
+                          <button
+                            type="button"
+                            onClick={() => openEditComp(c)}
+                            className="inline-flex items-center gap-1 text-xs font-medium text-accent hover:underline underline-offset-4"
+                          >
+                            <IconPencil size={13} /> Ubah
+                          </button>
+                        </td>
+                      )}
+                    </tr>
+                  ))
+                )}
               </tbody>
             </table>
-          ) : (
+          ) : tab === "adjustments" && canAdjustments ? (
             <table className="table-stack w-full min-w-[780px] text-left max-md:min-w-0">
               <thead className="border-b border-line bg-subtle">
                 <tr>
@@ -551,7 +682,9 @@ export function ComponentsClient({
                 </tr>
               </thead>
               <tbody className="divide-y divide-line/80">
-                {adjustments.length === 0 ? (
+                {loading && adjustments.length === 0 ? (
+                  <TableSkeleton cols={canManage ? 7 : 6} rows={4} />
+                ) : adjustments.length === 0 ? (
                   <tr>
                     <td colSpan={canManage ? 7 : 6} className="table-stack-plain">
                       <EmptyState
@@ -597,7 +730,10 @@ export function ComponentsClient({
                             <button
                               type="button"
                               disabled={busy}
-                              onClick={() => cancelAdj(a.id)}
+                              onClick={() => {
+                                setModalErr(null);
+                                setCancelTarget(a);
+                              }}
                               className="inline-flex items-center gap-1 text-xs font-medium text-red-600 hover:underline underline-offset-4"
                             >
                               <IconTrash size={13} /> Batalkan
@@ -610,13 +746,13 @@ export function ComponentsClient({
                 )}
               </tbody>
             </table>
-          )}
+          ) : null}
         </div>
       </section>
 
       {/* Drawer Struktur Gaji Individu */}
       <Drawer
-        open={structDrawer !== null || structLoading}
+        open={drawerOpen}
         width="lg"
         eyebrow={structDrawer ? `${structDrawer.employee_code} · ${structDrawer.department_name}` : "Struktur Gaji"}
         title={structDrawer ? structDrawer.full_name : "Memuat struktur gaji…"}
@@ -625,20 +761,18 @@ export function ComponentsClient({
             ? `${structDrawer.position_title} · PTKP ${structDrawer.ptkp_status} · ${TAX_METHOD_LABEL[structDrawer.tax_method]}`
             : undefined
         }
-        onClose={() => !busy && setStructDrawer(null)}
+        onClose={closeStructDrawer}
         footer={
-          structDrawer && (
-            <>
-              <button type="button" className="btn-secondary" disabled={busy} onClick={() => setStructDrawer(null)}>
-                Tutup
+          <>
+            <button type="button" className="btn-secondary" disabled={busy} onClick={closeStructDrawer}>
+              Tutup
+            </button>
+            {structDrawer && canManage && structTab === "active" && (
+              <button type="submit" form="emp-struct-form" className="btn-primary" disabled={busy}>
+                {busy ? "Menyimpan…" : "Simpan Perubahan Gaji"}
               </button>
-              {canManage && structTab === "active" && (
-                <button type="submit" form="emp-struct-form" className="btn-primary" disabled={busy}>
-                  {busy ? "Menyimpan…" : "Simpan Perubahan Gaji"}
-                </button>
-              )}
-            </>
-          )
+            )}
+          </>
         }
       >
         {structLoading || !structDrawer ? (
@@ -663,8 +797,30 @@ export function ComponentsClient({
             </div>
 
             {structTab === "active" ? (
-              <form id="emp-struct-form" onSubmit={saveEmployeeStruct} className="space-y-4">
-                {canManage && (
+              !canManage ? (
+                <div className="space-y-3">
+                  {structDrawer.active.length === 0 ? (
+                    <EmptyState icon={<IconWallet size={20} />} title="Belum ada komponen gaji aktif" />
+                  ) : (
+                    <ul className="divide-y divide-line rounded-xl border border-line">
+                      {structDrawer.active.map((a) => (
+                        <li key={a.id} className="flex items-center justify-between gap-3 px-3.5 py-3 text-xs">
+                          <div>
+                            <p className="font-medium text-ink">{a.component_name}</p>
+                            <p className="text-[11px] text-muted">
+                              {CATEGORY_LABEL[a.category]} · {CALC_TYPE_LABEL[a.calculation_type]} · Efektif {formatDateID(a.effective_start_date)}
+                            </p>
+                          </div>
+                          <span className="font-mono font-semibold tabular-nums text-ink">
+                            {formatComponentRate(a.amount_or_rate, a.calculation_type)}
+                          </span>
+                        </li>
+                      ))}
+                    </ul>
+                  )}
+                </div>
+              ) : (
+                <form id="emp-struct-form" onSubmit={saveEmployeeStruct} className="space-y-4">
                   <div className="grid gap-3 rounded-xl border border-line bg-subtle/40 p-3.5 sm:grid-cols-2">
                     <div>
                       <label className="label" htmlFor="st-eff">
@@ -692,45 +848,45 @@ export function ComponentsClient({
                       />
                     </div>
                   </div>
-                )}
 
-                <div className="space-y-3">
-                  {assignableComps.map((c) => {
-                    const isPct = c.calculation_type === "PERCENTAGE_BASE" || c.calculation_type === "PERCENTAGE_GROSS";
-                    return (
-                      <div key={c.id} className="rounded-xl border border-line p-3.5">
-                        <div className="flex items-center justify-between gap-2">
-                          <div>
-                            <p className="text-[13px] font-medium text-ink">{c.name}</p>
-                            <p className="text-[11px] text-muted">
-                              {CATEGORY_LABEL[c.category]} · {CALC_TYPE_LABEL[c.calculation_type]}
-                              {c.is_fixed_wage ? " · Dasar Lembur & BPJS" : ""}
-                            </p>
+                  <div className="space-y-3">
+                    {assignableComps.map((c) => {
+                      const isPct = isPercentageCalcType(c.calculation_type);
+                      return (
+                        <div key={c.id} className="rounded-xl border border-line p-3.5">
+                          <div className="flex items-center justify-between gap-2">
+                            <div>
+                              <p className="text-[13px] font-medium text-ink">{c.name}</p>
+                              <p className="text-[11px] text-muted">
+                                {CATEGORY_LABEL[c.category]} · {CALC_TYPE_LABEL[c.calculation_type]}
+                                {c.is_fixed_wage ? " · Dasar Lembur & BPJS" : ""}
+                              </p>
+                            </div>
+                            <span className="font-mono text-[11px] text-muted">{c.code}</span>
                           </div>
-                          <span className="font-mono text-[11px] text-muted">{c.code}</span>
+                          <div className="mt-2.5 flex items-center gap-2">
+                            <span className="text-xs font-medium text-muted">{isPct ? "%" : "Rp"}</span>
+                            <input
+                              type="number"
+                              inputMode="decimal"
+                              min={0}
+                              step={isPct ? "0.0001" : "1"}
+                              className="input font-mono text-right tabular-nums"
+                              placeholder="0"
+                              value={structAmounts[c.id] ?? ""}
+                              onChange={(e) => setStructAmounts({ ...structAmounts, [c.id]: e.target.value })}
+                            />
+                          </div>
                         </div>
-                        <div className="mt-2.5 flex items-center gap-2">
-                          <span className="text-xs font-medium text-muted">{isPct ? "%" : "Rp"}</span>
-                          <input
-                            type="number"
-                            min={0}
-                            step={isPct ? "0.01" : "1000"}
-                            disabled={!canManage}
-                            className="input font-mono text-right tabular-nums"
-                            placeholder="0"
-                            value={structAmounts[c.id] ?? ""}
-                            onChange={(e) => setStructAmounts({ ...structAmounts, [c.id]: e.target.value })}
-                          />
-                        </div>
-                      </div>
-                    );
-                  })}
-                </div>
-                <p className="text-[11px] text-muted">
-                  Komponen otomatis seperti Lembur PP 35/2021, Potongan Unpaid/Alpa, BPJS (dengan Cap), dan PPh 21 dihitung otomatis oleh mesin payroll.
-                </p>
-                <FormError message={modalErr} />
-              </form>
+                      );
+                    })}
+                  </div>
+                  <p className="text-[11px] text-muted">
+                    Komponen otomatis seperti Lembur PP 35/2021, Potongan Unpaid/Alpa, BPJS (dengan Cap), dan PPh 21 dihitung otomatis oleh mesin payroll.
+                  </p>
+                  <FormError message={modalErr} />
+                </form>
+              )
             ) : structDrawer.history.length === 0 ? (
               <EmptyState icon={<IconWallet size={20} />} title="Belum ada riwayat perubahan gaji sebelumnya" />
             ) : (
@@ -739,12 +895,14 @@ export function ComponentsClient({
                   <li key={h.id} className="flex items-center justify-between gap-3 px-3.5 py-3 text-xs">
                     <div>
                       <p className="font-medium text-ink">{h.component_name}</p>
-                      <p className="font-mono text-[11px] text-muted">
-                        {h.effective_start_date} → {h.effective_end_date ?? "Sekarang"}
+                      <p className="text-[11px] text-muted">
+                        {formatDateID(h.effective_start_date)} → {h.effective_end_date ? formatDateID(h.effective_end_date) : "Sekarang"}
                         {h.notes ? ` · ${h.notes}` : ""}
                       </p>
                     </div>
-                    <span className="font-mono font-semibold tabular-nums text-ink">{formatIDR(h.amount_or_rate)}</span>
+                    <span className="font-mono font-semibold tabular-nums text-ink">
+                      {formatComponentRate(h.amount_or_rate, h.calculation_type)}
+                    </span>
                   </li>
                 ))}
               </ul>
@@ -809,7 +967,14 @@ export function ComponentsClient({
                 disabled={Boolean(compModal.edit?.is_system)}
                 className="input"
                 value={compForm.category}
-                onChange={(e) => setCompForm({ ...compForm, category: e.target.value as ComponentCategory })}
+                onChange={(e) => {
+                  const nextCat = e.target.value as ComponentCategory;
+                  setCompForm({
+                    ...compForm,
+                    category: nextCat,
+                    is_fixed_wage: nextCat === "EARNING" ? compForm.is_fixed_wage : false,
+                  });
+                }}
               >
                 <option value="EARNING">Pendapatan (EARNING)</option>
                 <option value="DEDUCTION">Potongan (DEDUCTION)</option>
@@ -832,20 +997,28 @@ export function ComponentsClient({
                 <option value="PERCENTAGE_BASE">% dari Gaji Pokok</option>
                 <option value="PERCENTAGE_GROSS">% dari Bruto</option>
                 <option value="STATUTORY_BPJS">BPJS Otomatis (% + Cap)</option>
+                {compModal.edit?.is_system && (
+                  <>
+                    <option value="OVERTIME_PP35">Lembur PP 35/2021</option>
+                    <option value="PRORATA">Prorata Hari Kerja</option>
+                    <option value="STATUTORY_PPH21">PPh 21 TER / Psl 17</option>
+                  </>
+                )}
               </select>
             </div>
             <div>
               <label className="label" htmlFor="cp-def">
-                Nilai Default (Rp atau %)
+                Nilai Default ({isPercentageCalcType(compForm.calculation_type) ? "%" : "Rp"})
               </label>
               <input
                 id="cp-def"
                 type="number"
-                step="0.01"
+                inputMode="decimal"
+                step={isPercentageCalcType(compForm.calculation_type) ? "0.0001" : "1"}
                 min={0}
                 className="input font-mono"
                 value={compForm.default_value}
-                onChange={(e) => setCompForm({ ...compForm, default_value: Number(e.target.value) })}
+                onChange={(e) => setCompForm({ ...compForm, default_value: e.target.value })}
               />
             </div>
             <div>
@@ -855,11 +1028,29 @@ export function ComponentsClient({
               <input
                 id="cp-cap"
                 type="number"
-                min={0}
+                inputMode="numeric"
+                min={1}
+                step="1"
                 className="input font-mono"
                 placeholder="12000000"
                 value={compForm.cap_amount}
                 onChange={(e) => setCompForm({ ...compForm, cap_amount: e.target.value })}
+              />
+            </div>
+            <div>
+              <label className="label" htmlFor="cp-sort">
+                Urutan Tampilan Slip (0–10000)
+              </label>
+              <input
+                id="cp-sort"
+                type="number"
+                inputMode="numeric"
+                min={0}
+                max={10000}
+                step="1"
+                className="input font-mono"
+                value={compForm.sort_order}
+                onChange={(e) => setCompForm({ ...compForm, sort_order: e.target.value })}
               />
             </div>
           </div>
@@ -868,8 +1059,8 @@ export function ComponentsClient({
               <input
                 type="checkbox"
                 className="h-4 w-4 accent-brand"
-                disabled={compModal.edit?.code === "BASIC_SALARY"}
-                checked={compForm.is_fixed_wage}
+                disabled={compModal.edit?.code === "BASIC_SALARY" || compForm.category !== "EARNING"}
+                checked={compForm.category === "EARNING" && compForm.is_fixed_wage}
                 onChange={(e) => setCompForm({ ...compForm, is_fixed_wage: e.target.checked })}
               />
               <span>Termasuk Upah Tetap (dasar lembur 1/173 &amp; BPJS)</span>
@@ -931,9 +1122,12 @@ export function ComponentsClient({
               onChange={(e) => setAdjForm({ ...adjForm, employee_id: e.target.value })}
             >
               <option value="">Pilih karyawan…</option>
-              {summaries.map((s) => (
+              {(allRoster.length > 0 ? allRoster : summaries).map((s) => (
                 <option key={s.employee_id} value={s.employee_id}>
                   {s.employee_code} — {s.full_name}
+                  {s.employment_status !== "ACTIVE" && s.employment_status !== "PROBATION" && s.employment_status !== "ON_LEAVE"
+                    ? ` (${s.employment_status})`
+                    : ""}
                 </option>
               ))}
             </select>
@@ -1031,6 +1225,39 @@ export function ComponentsClient({
           </label>
           <FormError message={modalErr} />
         </form>
+      </Modal>
+
+      {/* Modal Konfirmasi Pembatalan Adjustment */}
+      <Modal
+        open={cancelTarget !== null}
+        size="sm"
+        icon={<IconTrash size={18} />}
+        title="Batalkan Adjustment / Rapel?"
+        description={
+          cancelTarget
+            ? `${cancelTarget.employee_name} (${cancelTarget.employee_code}) · ${cancelTarget.adjustment_type === "DEDUCTION" ? "-" : "+"}${formatIDR(cancelTarget.amount)}`
+            : undefined
+        }
+        onClose={() => !busy && setCancelTarget(null)}
+        footer={
+          <>
+            <button type="button" className="btn-secondary" disabled={busy} onClick={() => setCancelTarget(null)}>
+              Kembali
+            </button>
+            <button type="button" className="btn-danger" disabled={busy} onClick={confirmCancelAdj}>
+              {busy ? "Membatalkan…" : "Ya, Batalkan"}
+            </button>
+          </>
+        }
+      >
+        <div className="space-y-3 text-sm text-muted">
+          <p>
+            Adjustment dengan alasan{" "}
+            <strong className="font-medium text-ink">&ldquo;{cancelTarget?.reason}&rdquo;</strong> akan ditandai sebagai{" "}
+            <strong className="font-medium text-ink">Dibatalkan</strong> dan tidak lagi diperhitungkan pada periode payroll berikutnya.
+          </p>
+          <FormError message={modalErr} />
+        </div>
       </Modal>
     </div>
   );

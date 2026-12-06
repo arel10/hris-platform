@@ -26,6 +26,8 @@ interface SelfEmployeeProps {
   updateScope: Scope;
   canReadBankTax: boolean;
   canUpdateBankTax: boolean;
+  canReadSalary?: boolean;
+  canManageSalary?: boolean;
   canReadDocs: boolean;
   canManageDocs: boolean;
 }
@@ -37,6 +39,8 @@ export function SelfEmployeeClient({
   updateScope,
   canReadBankTax,
   canUpdateBankTax,
+  canReadSalary = false,
+  canManageSalary = false,
   canReadDocs,
   canManageDocs,
 }: SelfEmployeeProps) {
@@ -125,7 +129,12 @@ export function SelfEmployeeClient({
   const tabs: { key: Tab; label: string; show: boolean; icon: React.ReactNode }[] = [
     { key: "profile", label: "Profil Saya", show: true, icon: <IconUser size={15} /> },
     { key: "employments", label: "Riwayat Pekerjaan", show: true, icon: <IconBriefcase size={15} /> },
-    { key: "bank_tax", label: "Rekening & Pajak", show: canReadBankTax, icon: <IconWallet size={15} /> },
+    {
+      key: "bank_tax",
+      label: canReadSalary ? "Gaji, Bank & Pajak" : "Rekening & Pajak",
+      show: canReadBankTax,
+      icon: <IconWallet size={15} />,
+    },
     { key: "documents", label: "Dokumen Saya", show: canReadDocs, icon: <IconFileText size={15} /> },
   ];
 
@@ -235,7 +244,12 @@ export function SelfEmployeeClient({
         <EmploymentsTab employeeId={emp.id} canManage={updateScope === "ALL"} onChanged={load} />
       )}
       {tab === "bank_tax" && canReadBankTax && (
-        <BankTaxTab employeeId={emp.id} canUpdate={canUpdateBankTax} />
+        <BankTaxTab
+          employeeId={emp.id}
+          canUpdate={canUpdateBankTax}
+          canReadSalary={canReadSalary}
+          canManageSalary={canManageSalary}
+        />
       )}
       {tab === "documents" && canReadDocs && (
         <DocumentsTab employeeId={emp.id} canManage={canManageDocs} />

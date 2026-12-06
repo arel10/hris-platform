@@ -249,6 +249,7 @@ type PayrollRecordItem struct {
 	ID              uuid.UUID  `json:"id"`
 	PayrollRecordID uuid.UUID  `json:"payroll_record_id"`
 	ComponentID     *uuid.UUID `json:"component_id,omitempty"`
+	AdjustmentID    *uuid.UUID `json:"adjustment_id,omitempty"`
 	ComponentCode   string     `json:"component_code"`
 	ComponentName   string     `json:"component_name"`
 	Category        string     `json:"category"`
@@ -291,6 +292,7 @@ type PayslipFilter struct {
 	Year       int
 	PeriodID   *uuid.UUID
 	EmployeeID *uuid.UUID
+	Search     string
 }
 
 type PayrollAdjustment struct {
@@ -322,17 +324,21 @@ type AdjustmentInput struct {
 }
 
 type BankTransferRow struct {
-	EmployeeID        uuid.UUID
-	EmployeeCode      string
-	FullName          string
-	Email             string
-	DepartmentName    string
-	BankName          string
-	BankCode          string
-	AccountHolderName string
-	AccountNumberEnc  []byte
-	AccountLast4      string
-	NetTakeHomePay    int64
+	EmployeeID            uuid.UUID
+	EmployeeCode          string
+	FullName              string
+	Email                 string
+	DepartmentName        string
+	BankName              string
+	BankCode              string
+	AccountHolderName     string
+	AccountNumberEnc      []byte
+	AccountLast4          string
+	SnapshotBankName      string
+	SnapshotBankCode      string
+	SnapshotAccountHolder string
+	SnapshotAccountLast4  string
+	NetTakeHomePay        int64
 }
 
 type EmployeePeriodMetrics struct {
@@ -364,11 +370,16 @@ func ValidateComponentInput(in *ComponentInput, isCreate bool) []httpx.Detail {
 	default:
 		d = append(d, httpx.Detail{Field: "calculation_type", Issue: "Tipe kalkulasi tidak valid"})
 	}
-	if in.DefaultValue < 0 {
-		d = append(d, httpx.Detail{Field: "default_value", Issue: "Nilai default tidak boleh negatif"})
+	if in.DefaultValue < 0 || in.DefaultValue > 100_000_000_000 {
+		d = append(d, httpx.Detail{Field: "default_value", Issue: "Nilai default harus berada di antara 0 dan 100.000.000.000"})
+	} else if (in.CalculationType == CalcPercentageBase || in.CalculationType == CalcPercentageGross || in.CalculationType == CalcStatutoryBPJS) && in.DefaultValue > 100 {
+		d = append(d, httpx.Detail{Field: "default_value", Issue: "Tarif persentase tidak boleh melebihi 100%"})
 	}
-	if in.CapAmount != nil && *in.CapAmount <= 0 {
-		d = append(d, httpx.Detail{Field: "cap_amount", Issue: "Batas atas (cap) harus lebih besar dari 0"})
+	if in.CapAmount != nil && (*in.CapAmount <= 0 || *in.CapAmount > 100_000_000_000) {
+		d = append(d, httpx.Detail{Field: "cap_amount", Issue: "Batas atas (cap) harus lebih besar dari 0 dan maksimal Rp 100.000.000.000"})
+	}
+	if in.SortOrder < 0 || in.SortOrder > 10000 {
+		d = append(d, httpx.Detail{Field: "sort_order", Issue: "Urutan tampilan harus berada di antara 0 dan 10000"})
 	}
 	return d
 }
@@ -400,6 +411,12 @@ func ValidateCreatePeriodInput(in *CreatePeriodInput) []httpx.Detail {
 			in.Name = FormatPeriodLabel(in.PeriodCode)
 		}
 	}
+	if n := utf8.RuneCountInString(in.Name); n < 2 || n > 100 {
+		d = append(d, httpx.Detail{Field: "name", Issue: "Nama periode harus 2–100 karakter"})
+	}
+	if utf8.RuneCountInString(in.Notes) > 1000 {
+		d = append(d, httpx.Detail{Field: "notes", Issue: "Catatan periode maksimal 1000 karakter"})
+	}
 	st, err1 := time.Parse("2006-01-02", in.AttendanceStartDate)
 	if err1 != nil {
 		d = append(d, httpx.Detail{Field: "attendance_start_date", Issue: "Format tanggal mulai cut-off harus YYYY-MM-DD"})
@@ -408,8 +425,12 @@ func ValidateCreatePeriodInput(in *CreatePeriodInput) []httpx.Detail {
 	if err2 != nil {
 		d = append(d, httpx.Detail{Field: "attendance_end_date", Issue: "Format tanggal akhir cut-off harus YYYY-MM-DD"})
 	}
-	if err1 == nil && err2 == nil && en.Before(st) {
-		d = append(d, httpx.Detail{Field: "attendance_end_date", Issue: "Tanggal akhir cut-off tidak boleh sebelum tanggal mulai"})
+	if err1 == nil && err2 == nil {
+		if en.Before(st) {
+			d = append(d, httpx.Detail{Field: "attendance_end_date", Issue: "Tanggal akhir cut-off tidak boleh sebelum tanggal mulai"})
+		} else if en.Sub(st) > 62*24*time.Hour {
+			d = append(d, httpx.Detail{Field: "attendance_end_date", Issue: "Rentang cut-off absensi maksimal 62 hari"})
+		}
 	}
 	if _, err := time.Parse("2006-01-02", in.PaymentDate); err != nil {
 		d = append(d, httpx.Detail{Field: "payment_date", Issue: "Format tanggal pembayaran harus YYYY-MM-DD"})
