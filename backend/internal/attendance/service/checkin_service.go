@@ -66,6 +66,9 @@ func (s *Service) CheckIn(ctx context.Context, actorUserID uuid.UUID, in domain.
 	if utf8.RuneCountInString(in.Notes) > 500 {
 		details = append(details, httpx.Detail{Field: "notes", Issue: "Catatan maksimal 500 karakter"})
 	}
+	if (in.WorkMode == domain.WorkModeField || in.WorkMode == domain.WorkModeWFH) && in.Notes == "" && len(selfieData) == 0 {
+		details = append(details, httpx.Detail{Field: "notes", Issue: "Mode Lapangan atau WFH wajib menyertakan catatan singkat atau foto selfie"})
+	}
 	var selfieMime string
 	if len(selfieData) > 0 {
 		if len(selfieData) > domain.MaxUploadBytes {
@@ -93,9 +96,15 @@ func (s *Service) CheckIn(ctx context.Context, actorUserID uuid.UUID, in domain.
 	nowLocal := s.now().In(loc)
 	todayStr := nowLocal.Format("2006-01-02")
 
-	// Cek cepat sebelum upload selfie agar tidak mengunggah file sia-sia bila sudah check-in.
-	if _, err := s.repo.GetRecordByEmployeeDate(ctx, emp.EmployeeID, todayStr); err == nil {
-		return nil, mapRepoErr(domain.ErrAlreadyCheckedIn, "")
+	// Cek cepat sebelum upload selfie agar tidak mengunggah file sia-sia bila sudah check-in/selesai hari ini.
+	// Catatan: baris hasil sinkronisasi cuti setengah hari (check_in_at IS NULL) tetap diperbolehkan check-in.
+	if existing, err := s.repo.GetRecordByEmployeeDate(ctx, emp.EmployeeID, todayStr); err == nil {
+		if existing.CheckOutAt != nil {
+			return nil, httpx.NewError(409, "ATTENDANCE_ALREADY_COMPLETED", "Absensi hari ini sudah selesai (check-in & check-out telah tercatat). Gunakan menu Koreksi Absensi bila perlu penyesuaian.")
+		}
+		if existing.CheckInAt != nil {
+			return nil, mapRepoErr(domain.ErrAlreadyCheckedIn, "")
+		}
 	} else if !errors.Is(err, domain.ErrNotFound) {
 		return nil, err
 	}
@@ -112,7 +121,8 @@ func (s *Service) CheckIn(ctx context.Context, actorUserID uuid.UUID, in domain.
 	var distPtr *float64
 	var officeID *uuid.UUID
 	outsideGeofence := false
-	requiresReview := false
+	lowGPSAccuracy := in.GPSAccuracyMeters != nil && *in.GPSAccuracyMeters > domain.LowGPSAccuracyThresholdM
+	requiresReview := lowGPSAccuracy
 	if emp.Office != nil {
 		id := emp.Office.ID
 		officeID = &id
@@ -174,7 +184,7 @@ func (s *Service) CheckIn(ctx context.Context, actorUserID uuid.UUID, in domain.
 			return mapRepoErr(err, "")
 		}
 		sev := audit.SeverityInfo
-		if outsideGeofence {
+		if outsideGeofence || lowGPSAccuracy {
 			sev = audit.SeverityHigh
 		}
 		return tx.LogAudit(ctx, audit.Entry{
@@ -184,6 +194,7 @@ func (s *Service) CheckIn(ctx context.Context, actorUserID uuid.UUID, in domain.
 				"date": saved.AttendanceDate, "work_mode": saved.WorkMode,
 				"status": saved.Status, "late_minutes": saved.LateMinutes,
 				"is_outside_geofence": saved.IsOutsideGeofence,
+				"low_gps_accuracy":    lowGPSAccuracy,
 			},
 		})
 	})
@@ -275,6 +286,10 @@ func (s *Service) CheckOut(ctx context.Context, actorUserID uuid.UUID, in domain
 	rec.CheckOutNotes = in.Notes
 	rec.WorkDurationMinutes = durationMin
 	rec.Status = status
+	lowGPSAccuracy := in.GPSAccuracyMeters != nil && *in.GPSAccuracyMeters > domain.LowGPSAccuracyThresholdM
+	if lowGPSAccuracy {
+		rec.RequiresReview = true
+	}
 
 	var saved *domain.AttendanceRecord
 	err = s.repo.WithTx(ctx, func(tx domain.Repository) error {
@@ -283,11 +298,36 @@ func (s *Service) CheckOut(ctx context.Context, actorUserID uuid.UUID, in domain
 		if err != nil {
 			return mapRepoErr(err, "")
 		}
+		// Rekonsiliasi SPL yang sudah APPROVED lebih dulu di tanggal ini terhadap durasi aktual check-out (PP 35/2021).
+		if ots, err := tx.ListApprovedOvertimeByEmployeeDate(ctx, emp.EmployeeID, todayStr); err == nil {
+			for i := range ots {
+				o := ots[i]
+				if actualCap, ok := actualOvertimeMinutes(&o, saved); ok && actualCap < o.ApprovedMinutes {
+					newMult := domain.CalculatePP35Multiplier(o.DayType, actualCap)
+					if err := tx.ReconcileOvertimeMinutes(ctx, o.ID, actualCap, newMult); err != nil {
+						return err
+					}
+					if err := tx.LogAudit(ctx, audit.Entry{
+						ActorUserID: &actorUserID, Action: "OVERTIME_RECONCILED_ON_CHECKOUT",
+						EntityType: "OVERTIME", EntityID: &o.ID,
+						OldValues: map[string]any{"approved_minutes": o.ApprovedMinutes, "calculated_multiplier_hours": o.CalculatedMultiplierHours},
+						NewValues: map[string]any{"approved_minutes": actualCap, "calculated_multiplier_hours": newMult},
+					}); err != nil {
+						return err
+					}
+				}
+			}
+		}
+		sev := audit.SeverityInfo
+		if lowGPSAccuracy {
+			sev = audit.SeverityHigh
+		}
 		return tx.LogAudit(ctx, audit.Entry{
 			ActorUserID: &actorUserID, Action: "ATTENDANCE_CHECK_OUT",
-			EntityType: "ATTENDANCE", EntityID: &saved.ID,
+			EntityType: "ATTENDANCE", EntityID: &saved.ID, Severity: sev,
 			NewValues: map[string]any{
-				"date": saved.AttendanceDate, "work_duration_minutes": saved.WorkDurationMinutes, "status": saved.Status,
+				"date": saved.AttendanceDate, "work_duration_minutes": saved.WorkDurationMinutes,
+				"status": saved.Status, "low_gps_accuracy": lowGPSAccuracy,
 			},
 		})
 	})

@@ -34,6 +34,16 @@ export interface Holiday {
   created_at: string;
 }
 
+export interface SyncHolidaysResult {
+  year: number;
+  source: string;
+  fetched: number;
+  created: number;
+  updated: number;
+  skipped: number;
+  holidays: Holiday[];
+}
+
 export interface OfficeSummary {
   id: string;
   code: string;

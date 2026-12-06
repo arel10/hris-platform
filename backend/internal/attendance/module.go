@@ -9,6 +9,7 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"hris/internal/attendance/domain"
 	"hris/internal/attendance/handler"
 	"hris/internal/attendance/repository"
 	"hris/internal/attendance/service"
@@ -25,9 +26,9 @@ type Module struct {
 	stopJob    chan struct{}
 }
 
-func New(pool *pgxpool.Pool, auditLog *audit.Logger, selfieStore, docStore storage.ObjectStore, mw *rbac.Middleware) *Module {
+func New(pool *pgxpool.Pool, auditLog *audit.Logger, selfieStore, docStore storage.ObjectStore, notifier domain.Notifier, frontendURL string, mw *rbac.Middleware) *Module {
 	repo := repository.NewPostgres(pool, auditLog)
-	svc := service.New(repo, selfieStore, docStore, time.Now)
+	svc := service.NewWithNotifier(repo, selfieStore, docStore, notifier, frontendURL, time.Now)
 	heavyLimit := httpx.NewRateLimiter(15, time.Minute)
 	stopJob := make(chan struct{})
 

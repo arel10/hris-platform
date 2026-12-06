@@ -5,12 +5,13 @@ import { api, ApiError } from "@/lib/api";
 import { Alert, EmptyState, PageHeader, StatusBadge, TableSkeleton } from "@/components/ui";
 import { Modal } from "@/components/modal";
 import { FormError } from "@/components/auth-shell";
-import { IconCalendar, IconClock, IconPencil, IconPlus, IconTrash } from "@/components/icons";
+import { IconCalendar, IconClock, IconPencil, IconPlus, IconRefresh, IconTrash } from "@/components/icons";
 import {
   DAY_NAMES,
   HOLIDAY_TYPE_LABEL,
   type Holiday,
   type HolidayType,
+  type SyncHolidaysResult,
   type WorkSchedule,
 } from "@/lib/attendance-types";
 
@@ -59,6 +60,7 @@ export function SettingsClient() {
 
   const [deleteHol, setDeleteHol] = useState<Holiday | null>(null);
   const [busy, setBusy] = useState(false);
+  const [syncing, setSyncing] = useState(false);
   const [modalErr, setModalErr] = useState<string | null>(null);
 
   const load = useCallback(
@@ -173,6 +175,29 @@ export function SettingsClient() {
     }
   }
 
+  async function syncGoogleHolidays() {
+    setSyncing(true);
+    setError(null);
+    setInfo(null);
+    try {
+      const res = await api<SyncHolidaysResult>("/attendance/holidays/sync", {
+        method: "POST",
+        body: { year },
+      });
+      const r = res.data;
+      setHolidays(r.holidays);
+      setInfo(
+        r.created > 0
+          ? `Sinkronisasi Google Calendar ${r.year} selesai: ${r.created} tanggal merah baru ditambahkan (${r.skipped} sudah terdaftar).`
+          : `Kalender hari libur ${r.year} sudah mutakhir (${r.fetched} tanggal merah nasional & cuti bersama diperiksa).`,
+      );
+    } catch (e) {
+      setError(e instanceof ApiError ? e.message : "Gagal menyinkronkan hari libur dari Google Calendar.");
+    } finally {
+      setSyncing(false);
+    }
+  }
+
   return (
     <div className="enter-up space-y-6">
       <PageHeader
@@ -186,17 +211,28 @@ export function SettingsClient() {
               Tambah jadwal
             </button>
           ) : (
-            <button
-              type="button"
-              className="btn-primary btn-sm"
-              onClick={() => {
-                setModalErr(null);
-                setHolModal(true);
-              }}
-            >
-              <IconPlus size={15} />
-              Tambah hari libur
-            </button>
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                className="btn-secondary btn-sm"
+                disabled={syncing}
+                onClick={syncGoogleHolidays}
+              >
+                <IconRefresh size={14} className={syncing ? "animate-spin" : ""} />
+                {syncing ? `Menyinkronkan ${year}…` : `Sinkron Google Calendar (${year})`}
+              </button>
+              <button
+                type="button"
+                className="btn-primary btn-sm"
+                onClick={() => {
+                  setModalErr(null);
+                  setHolModal(true);
+                }}
+              >
+                <IconPlus size={15} />
+                Tambah hari libur
+              </button>
+            </div>
           )
         }
       />
@@ -345,7 +381,18 @@ export function SettingsClient() {
                       <EmptyState
                         icon={<IconCalendar size={22} />}
                         title={`Belum ada hari libur di tahun ${year}`}
-                        description="Tambahkan hari libur nasional, cuti bersama, atau libur perusahaan."
+                        description="Sinkronkan tanggal merah resmi & cuti bersama dari Google Calendar atau tambahkan secara manual."
+                        action={
+                          <button
+                            type="button"
+                            className="btn-secondary btn-sm"
+                            disabled={syncing}
+                            onClick={syncGoogleHolidays}
+                          >
+                            <IconRefresh size={14} className={syncing ? "animate-spin" : ""} />
+                            {syncing ? "Menyinkronkan…" : `Sinkron Google Calendar (${year})`}
+                          </button>
+                        }
                       />
                     </td>
                   </tr>

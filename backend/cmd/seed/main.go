@@ -384,8 +384,8 @@ func run(allowNonDev, resetDB bool) error {
 	fmt.Printf("Jabatan    : %d\n", len(posIDs))
 	fmt.Printf("Kantor     : %d\n", len(officeIDs))
 	fmt.Printf("Pengguna   : %d (Karyawan: %d)\n", len(seeds), len(empIDByCode))
-	fmt.Printf("Riwayat 30h: %d absensi, %d koreksi, %d lembur (SPL), %d audit log\n",
-		histStats.attendanceCount, histStats.correctionCount, histStats.overtimeCount, histStats.auditCount)
+	fmt.Printf("Riwayat 30h: %d absensi, %d koreksi, %d lembur (SPL), %d cuti, %d audit log\n",
+		histStats.attendanceCount, histStats.correctionCount, histStats.overtimeCount, histStats.leaveCount, histStats.auditCount)
 	if usingEnvAdmin {
 		fmt.Println("Super Admin: menggunakan BOOTSTRAP_ADMIN_EMAIL & BOOTSTRAP_ADMIN_PASSWORD dari .env.")
 	}

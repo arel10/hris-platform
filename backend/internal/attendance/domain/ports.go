@@ -31,6 +31,7 @@ type Repository interface {
 	GetHolidayByDate(ctx context.Context, date string) (*Holiday, error)
 	ListHolidayDatesBetween(ctx context.Context, from, to string) (map[string]bool, error)
 	CreateHoliday(ctx context.Context, in HolidayInput) (*Holiday, error)
+	UpsertSyncedHoliday(ctx context.Context, in HolidayInput, overwrite bool) (string, error)
 	DeleteHoliday(ctx context.Context, id uuid.UUID) (*Holiday, error)
 
 	// Attendance records
@@ -40,7 +41,7 @@ type Repository interface {
 	UpdateCheckOut(ctx context.Context, rec *AttendanceRecord) (*AttendanceRecord, error)
 	ListRecords(ctx context.Context, scope rbac.ResolvedScope, f RecordFilter, p httpx.PageRequest) ([]AttendanceRecord, int, error)
 	MarkReviewed(ctx context.Context, id uuid.UUID, reviewerID uuid.UUID, notes string) (*AttendanceRecord, error)
-	MarkIncompleteBefore(ctx context.Context, beforeDate string) (int64, error)
+	MarkIncompleteBefore(ctx context.Context, beforeDate string) ([]IncompleteNotice, error)
 
 	// Attendance corrections
 	CreateCorrection(ctx context.Context, c *AttendanceCorrection) (*AttendanceCorrection, error)
@@ -56,6 +57,8 @@ type Repository interface {
 	GetOvertimeForDecision(ctx context.Context, scope rbac.ResolvedScope, id uuid.UUID) (*OvertimeRequest, error)
 	GetOvertimeByID(ctx context.Context, id uuid.UUID) (*OvertimeRequest, error)
 	UpdateOvertimeDecision(ctx context.Context, id uuid.UUID, status string, deciderID *uuid.UUID, notes string, approvedMinutes int, multiplierHours float64) (*OvertimeRequest, error)
+	ListApprovedOvertimeByEmployeeDate(ctx context.Context, employeeID uuid.UUID, date string) ([]OvertimeRequest, error)
+	ReconcileOvertimeMinutes(ctx context.Context, id uuid.UUID, approvedMinutes int, multiplierHours float64) error
 	SumEmployeeOvertimeMinutes(ctx context.Context, employeeID uuid.UUID, fromDate, toDate string, excludeID *uuid.UUID) (int, error)
 
 	// Recap
@@ -64,3 +67,8 @@ type Repository interface {
 }
 
 type Clock func() time.Time
+
+// Notifier adalah kontrak minimal pengiriman email pengingat (dipenuhi oleh *mailer.Mailer).
+type Notifier interface {
+	Send(to, subject, body string) error
+}

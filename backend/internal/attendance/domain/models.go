@@ -46,6 +46,9 @@ const (
 	OvertimeDailyLimitMinutes  = 4 * 60
 	OvertimeWeeklyLimitMinutes = 18 * 60
 
+	// Batas akurasi GPS (meter): di atas ambang ini dianggap akurasi rendah & ditandai untuk tinjauan HR.
+	LowGPSAccuracyThresholdM = 150.0
+
 	MaxUploadBytes = 5 << 20 // 5 MB
 )
 
@@ -309,6 +312,14 @@ type RecapResult struct {
 	To          string     `json:"to"`
 	WorkingDays int        `json:"working_days"`
 	Rows        []RecapRow `json:"rows"`
+}
+
+// IncompleteNotice membawa info karyawan yang record absensinya ditandai INCOMPLETE untuk pengiriman email pengingat.
+type IncompleteNotice struct {
+	RecordID       uuid.UUID
+	EmployeeName   string
+	Email          string
+	AttendanceDate string
 }
 
 // HaversineMeters menghitung jarak garis lengkung (meter) antara dua koordinat GPS (WGS84).

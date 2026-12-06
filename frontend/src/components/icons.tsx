@@ -358,6 +358,8 @@ const ICON_MAP = {
   clock: IconClock,
   calendar: IconCalendar,
   fileText: IconFileText,
+  checkCircle: IconCheckCircle,
+  sliders: IconSliders,
 } as const;
 
 export type IconName = keyof typeof ICON_MAP;

@@ -273,6 +273,19 @@ func (m *Middleware) RequireAll(permission string) func(http.Handler) http.Handl
 	return m.require(permission, true)
 }
 
+// LogAccessDenied mencatat penolakan akses dari handler dengan pengecekan izin kustom/multi-permission.
+func (m *Middleware) LogAccessDenied(ctx context.Context, p *Principal, permission, method, path string) {
+	if p == nil || m == nil || m.audit == nil {
+		return
+	}
+	if err := m.audit.Log(ctx, m.pool, audit.Entry{
+		ActorUserID: &p.UserID, Action: "ACCESS_DENIED", EntityType: "PERMISSION",
+		NewValues: map[string]any{"permission": permission, "method": method, "path": path},
+	}); err != nil {
+		slog.Error("gagal mencatat audit ACCESS_DENIED", "err", err, "user_id", p.UserID, "permission", permission)
+	}
+}
+
 func (m *Middleware) require(permission string, mustBeAll bool) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

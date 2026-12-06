@@ -67,12 +67,13 @@ func (h *Handler) Register(mux *http.ServeMux) {
 	mux.Handle("POST /overtime/requests/{id}/decision", with("overtime.approve", h.decideOvertime))
 	mux.Handle("POST /overtime/requests/{id}/cancel", with("overtime.create", h.cancelOvertime))
 
-	// Master jadwal kerja & hari libur
-	mux.Handle("GET /attendance/schedules", with("attendance.read", h.listSchedules))
+	// Master jadwal kerja & hari libur (baca terbuka untuk seluruh user terautentikasi agar form cuti/kalender akurat)
+	mux.Handle("GET /attendance/schedules", authn(http.HandlerFunc(h.listSchedules)))
 	mux.Handle("POST /attendance/schedules", withAll("attendance.manage", h.createSchedule))
 	mux.Handle("PATCH /attendance/schedules/{id}", withAll("attendance.manage", h.updateSchedule))
-	mux.Handle("GET /attendance/holidays", with("attendance.read", h.listHolidays))
+	mux.Handle("GET /attendance/holidays", authn(http.HandlerFunc(h.listHolidays)))
 	mux.Handle("POST /attendance/holidays", withAll("attendance.manage", h.createHoliday))
+	mux.Handle("POST /attendance/holidays/sync", heavy("attendance.manage", true, h.syncHolidays))
 	mux.Handle("DELETE /attendance/holidays/{id}", withAll("attendance.manage", h.deleteHoliday))
 }
 

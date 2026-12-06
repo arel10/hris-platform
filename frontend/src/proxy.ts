@@ -95,7 +95,7 @@ export async function proxy(req: NextRequest) {
 export const config = {
   matcher: [
     {
-      source: "/((?!api/|_next/|favicon\\.ico$|icon\\.png$|ranah-logo\\.png$|forbidden(?:/|$)).*)",
+      source: "/((?!api/|_next/|favicon\\.ico$|icon\\.png$|ranah-logo\\.png$|manifest\\.webmanifest$|forbidden(?:/|$)).*)",
       missing: [
         { type: "header", key: "next-router-prefetch" },
         { type: "header", key: "purpose", value: "prefetch" },

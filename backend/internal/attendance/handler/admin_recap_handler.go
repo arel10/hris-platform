@@ -124,6 +124,23 @@ func (h *Handler) createHoliday(w http.ResponseWriter, r *http.Request) {
 	httpx.JSON(w, r, http.StatusCreated, hol)
 }
 
+func (h *Handler) syncHolidays(w http.ResponseWriter, r *http.Request) {
+	p := rbac.PrincipalFrom(r.Context())
+	var in domain.SyncHolidaysRequest
+	if r.Body != nil && r.ContentLength != 0 {
+		if err := httpx.DecodeJSON(r, &in); err != nil {
+			httpx.Fail(w, r, err)
+			return
+		}
+	}
+	res, err := h.svc.SyncHolidaysFromGoogle(r.Context(), p.UserID, in)
+	if err != nil {
+		httpx.Fail(w, r, err)
+		return
+	}
+	httpx.JSON(w, r, http.StatusOK, res)
+}
+
 func (h *Handler) deleteHoliday(w http.ResponseWriter, r *http.Request) {
 	p := rbac.PrincipalFrom(r.Context())
 	id, err := httpx.PathUUID(r, "id")

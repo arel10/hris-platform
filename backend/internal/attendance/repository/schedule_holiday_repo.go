@@ -187,6 +187,53 @@ func (r *Postgres) CreateHoliday(ctx context.Context, in domain.HolidayInput) (*
 	return h, err
 }
 
+// UpsertSyncedHoliday menyimpan hari libur hasil sinkronisasi kalender publik secara idempoten.
+// Hari libur internal perusahaan (COMPANY) tidak pernah ditimpa.
+func (r *Postgres) UpsertSyncedHoliday(ctx context.Context, in domain.HolidayInput, overwrite bool) (string, error) {
+	var existingID uuid.UUID
+	var existingName, existingType string
+	var existingDeducts bool
+	err := r.q.QueryRow(ctx, `
+		SELECT id, name, holiday_type, deducts_annual_leave
+		FROM holidays
+		WHERE holiday_date = $1::date`, in.HolidayDate).Scan(&existingID, &existingName, &existingType, &existingDeducts)
+	if errors.Is(err, pgx.ErrNoRows) {
+		id, err := uuid.NewV7()
+		if err != nil {
+			return "", err
+		}
+		_, err = r.q.Exec(ctx, `
+			INSERT INTO holidays (id, holiday_date, name, holiday_type, deducts_annual_leave)
+			VALUES ($1, $2::date, $3, $4, $5)`,
+			id, in.HolidayDate, in.Name, in.HolidayType, in.DeductsAnnualLeave)
+		if err != nil {
+			if isUniqueViolation(err) {
+				return "skipped", nil
+			}
+			return "", err
+		}
+		return "created", nil
+	}
+	if err != nil {
+		return "", err
+	}
+	if !overwrite || existingType == domain.HolidayCompany {
+		return "skipped", nil
+	}
+	if existingName == in.Name && existingType == in.HolidayType && existingDeducts == in.DeductsAnnualLeave {
+		return "skipped", nil
+	}
+	_, err = r.q.Exec(ctx, `
+		UPDATE holidays
+		SET name = $2, holiday_type = $3, deducts_annual_leave = $4, updated_at = NOW()
+		WHERE id = $1`,
+		existingID, in.Name, in.HolidayType, in.DeductsAnnualLeave)
+	if err != nil {
+		return "", err
+	}
+	return "updated", nil
+}
+
 func (r *Postgres) DeleteHoliday(ctx context.Context, id uuid.UUID) (*domain.Holiday, error) {
 	return scanHoliday(r.q.QueryRow(ctx, `DELETE FROM holidays WHERE id = $1 RETURNING `+holidayCols, id))
 }

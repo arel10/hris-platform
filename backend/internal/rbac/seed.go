@@ -44,7 +44,7 @@ var permissionSeeds = []permSeed{
 	{"leave.manage", "leave", "Membatalkan/mengelola cuti", "AA----"},
 	{"leave.approve.manager", "leave", "Approval cuti tahap atasan", "A-D---"},
 	{"leave.approve.hr", "leave", "Approval cuti tahap HR", "AA----"},
-	{"leave.calendar", "leave", "Kalender cuti", "AADPAA"},
+	{"leave.calendar", "leave", "Kalender cuti", "AADP-A"},
 	{"approval.delegate", "leave", "Delegasi wewenang approval", "A-S---"},
 	{"approval.inbox", "leave", "Inbox approval", "AAD---"},
 

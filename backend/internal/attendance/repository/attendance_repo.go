@@ -74,7 +74,8 @@ func (r *Postgres) InsertCheckIn(ctx context.Context, rec *domain.AttendanceReco
 	if err != nil {
 		return nil, err
 	}
-	_, err = r.q.Exec(ctx, `
+	var outID uuid.UUID
+	err = r.q.QueryRow(ctx, `
 		INSERT INTO attendance_records (
 			id, employee_id, attendance_date, work_schedule_id, work_mode,
 			check_in_at, check_in_lat, check_in_lng, check_in_accuracy_m, check_in_selfie_key, check_in_notes,
@@ -85,18 +86,38 @@ func (r *Postgres) InsertCheckIn(ctx context.Context, rec *domain.AttendanceReco
 			$6,$7,$8,$9,$10,$11,
 			$12,$13,$14,$15,
 			$16,$17,$18::inet,$19
-		)`,
+		)
+		ON CONFLICT (employee_id, attendance_date) DO UPDATE SET
+			work_schedule_id = EXCLUDED.work_schedule_id,
+			work_mode = EXCLUDED.work_mode,
+			check_in_at = EXCLUDED.check_in_at,
+			check_in_lat = EXCLUDED.check_in_lat,
+			check_in_lng = EXCLUDED.check_in_lng,
+			check_in_accuracy_m = EXCLUDED.check_in_accuracy_m,
+			check_in_selfie_key = EXCLUDED.check_in_selfie_key,
+			check_in_notes = EXCLUDED.check_in_notes,
+			office_location_id = EXCLUDED.office_location_id,
+			distance_meters = EXCLUDED.distance_meters,
+			is_outside_geofence = EXCLUDED.is_outside_geofence,
+			requires_review = EXCLUDED.requires_review,
+			late_minutes = EXCLUDED.late_minutes,
+			status = EXCLUDED.status,
+			client_ip = EXCLUDED.client_ip,
+			user_agent = EXCLUDED.user_agent,
+			updated_at = NOW()
+		WHERE attendance_records.check_in_at IS NULL
+		RETURNING id`,
 		id, rec.EmployeeID, rec.AttendanceDate, rec.WorkScheduleID, rec.WorkMode,
 		rec.CheckInAt, rec.CheckInLat, rec.CheckInLng, rec.CheckInAccuracyM, rec.CheckInSelfieKey, rec.CheckInNotes,
 		rec.OfficeLocationID, rec.DistanceMeters, rec.IsOutsideGeofence, rec.RequiresReview,
-		rec.LateMinutes, rec.Status, nullableIP(rec.ClientIP), rec.UserAgent)
-	if isUniqueViolation(err) {
+		rec.LateMinutes, rec.Status, nullableIP(rec.ClientIP), rec.UserAgent).Scan(&outID)
+	if errors.Is(err, pgx.ErrNoRows) || isUniqueViolation(err) {
 		return nil, domain.ErrAlreadyCheckedIn
 	}
 	if err != nil {
 		return nil, err
 	}
-	return scanRecord(r.q.QueryRow(ctx, recordSelect+` WHERE a.id = $1`, id))
+	return scanRecord(r.q.QueryRow(ctx, recordSelect+` WHERE a.id = $1`, outID))
 }
 
 func (r *Postgres) UpdateCheckOut(ctx context.Context, rec *domain.AttendanceRecord) (*domain.AttendanceRecord, error) {
@@ -198,18 +219,34 @@ func (r *Postgres) MarkReviewed(ctx context.Context, id uuid.UUID, reviewerID uu
 	return scanRecord(r.q.QueryRow(ctx, recordSelect+` WHERE a.id = $1`, id))
 }
 
-func (r *Postgres) MarkIncompleteBefore(ctx context.Context, beforeDate string) (int64, error) {
-	tag, err := r.q.Exec(ctx, `
-		UPDATE attendance_records
-		SET status = 'INCOMPLETE', requires_review = TRUE, updated_at = NOW()
-		WHERE attendance_date < $1::date
-		  AND check_in_at IS NOT NULL
-		  AND check_out_at IS NULL
-		  AND status IN ('PRESENT', 'LATE')`, beforeDate)
+func (r *Postgres) MarkIncompleteBefore(ctx context.Context, beforeDate string) ([]domain.IncompleteNotice, error) {
+	rows, err := r.q.Query(ctx, `
+		WITH updated AS (
+			UPDATE attendance_records
+			SET status = 'INCOMPLETE', requires_review = TRUE, updated_at = NOW()
+			WHERE attendance_date < $1::date
+			  AND check_in_at IS NOT NULL
+			  AND check_out_at IS NULL
+			  AND status IN ('PRESENT', 'LATE')
+			RETURNING id, employee_id, attendance_date
+		)
+		SELECT u.id, e.full_name, COALESCE(us.email, ''), to_char(u.attendance_date, 'YYYY-MM-DD')
+		FROM updated u
+		JOIN employees e ON e.id = u.employee_id
+		LEFT JOIN users us ON us.id = e.user_id`, beforeDate)
 	if err != nil {
-		return 0, err
+		return nil, err
 	}
-	return tag.RowsAffected(), nil
+	defer rows.Close()
+	out := make([]domain.IncompleteNotice, 0)
+	for rows.Next() {
+		var n domain.IncompleteNotice
+		if err := rows.Scan(&n.RecordID, &n.EmployeeName, &n.Email, &n.AttendanceDate); err != nil {
+			return nil, err
+		}
+		out = append(out, n)
+	}
+	return out, rows.Err()
 }
 
 func (r *Postgres) UpsertRecordFromCorrection(ctx context.Context, rec *domain.AttendanceRecord) (*domain.AttendanceRecord, error) {

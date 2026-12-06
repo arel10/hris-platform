@@ -16,6 +16,7 @@ type historyStats struct {
 	attendanceCount int
 	correctionCount int
 	overtimeCount   int
+	leaveCount      int
 	auditCount      int
 }
 
@@ -425,7 +426,148 @@ func seedOperationalHistory(
 		}
 	}
 
-	// 6. Seed 8 entri audit_logs realistis sepanjang 30 hari terakhir (hanya jika tabel masih kosong)
+	// 6. Seed Saldo Cuti Tahunan, 3 Pengajuan Cuti realistis, & 1 Delegasi Approval (idempoten)
+	var annualTypeID, sickTypeID uuid.UUID
+	if err := pool.QueryRow(ctx, `SELECT id FROM leave_types WHERE code = 'ANNUAL'`).Scan(&annualTypeID); err == nil {
+		_ = pool.QueryRow(ctx, `SELECT id FROM leave_types WHERE code = 'SICK'`).Scan(&sickTypeID)
+		curYear := today.Year()
+
+		balByCode := map[string]uuid.UUID{}
+		for _, code := range empOrder {
+			empID, ok := empIDByCode[code]
+			if !ok {
+				continue
+			}
+			balID, _ := uuid.NewV7()
+			var insertedID uuid.UUID
+			err := pool.QueryRow(ctx, `
+				INSERT INTO leave_balances (id, employee_id, leave_type_id, year, entitled_days)
+				VALUES ($1, $2, $3, $4, 12.00)
+				ON CONFLICT (employee_id, leave_type_id, year) DO NOTHING
+				RETURNING id`, balID, empID, annualTypeID, curYear).Scan(&insertedID)
+			if err == nil {
+				ledID, _ := uuid.NewV7()
+				_, _ = pool.Exec(ctx, `
+					INSERT INTO leave_balance_ledger (id, leave_balance_id, entry_type, delta_days, notes, created_by, created_at)
+					VALUES ($1,$2,'ACCRUAL',12.00,'Akrual hak cuti tahunan awal tahun',$3,$4)`,
+					ledID, insertedID, hrUID, time.Date(curYear, 1, 2, 8, 0, 0, 0, loc).UTC())
+				balByCode[code] = insertedID
+			} else {
+				var existingID uuid.UUID
+				if pool.QueryRow(ctx, `SELECT id FROM leave_balances WHERE employee_id=$1 AND leave_type_id=$2 AND year=$3`, empID, annualTypeID, curYear).Scan(&existingID) == nil {
+					balByCode[code] = existingID
+				}
+			}
+		}
+
+		var existingLeaves int
+		if err := pool.QueryRow(ctx, `SELECT COUNT(*) FROM leave_requests`).Scan(&existingLeaves); err == nil && existingLeaves == 0 {
+			// Helper cari hari kerja berikutnya mulai offset hari ke depan
+			nextWorkday := func(from time.Time, skip int) time.Time {
+				d := from
+				found := 0
+				for {
+					d = d.AddDate(0, 0, 1)
+					if d.Weekday() == time.Saturday || d.Weekday() == time.Sunday {
+						continue
+					}
+					found++
+					if found >= skip {
+						return d
+					}
+				}
+			}
+
+			// A. Dimas (EMP00003) — Cuti Tahunan 2 hari disetujui (minggu lalu) + sinkron ke attendance_records
+			if len(workdays) >= 8 {
+				d1 := workdays[len(workdays)-8].Format("2006-01-02")
+				d2 := workdays[len(workdays)-7].Format("2006-01-02")
+				reqID, _ := uuid.NewV7()
+				_, err = pool.Exec(ctx, `
+					INSERT INTO leave_requests (id, employee_id, leave_type_id, start_date, end_date, day_portion, total_working_days, reason, status, created_at, updated_at)
+					VALUES ($1,$2,$3,$4::date,$5::date,'FULL',2.00,'Cuti keluarga menghadiri wisuda adik','APPROVED',$6,$6)`,
+					reqID, empIDByCode["EMP00003"], annualTypeID, d1, d2, now.AddDate(0, 0, -14).UTC())
+				if err == nil {
+					dirUID := userIDByEmail["direktur@ranah.id"]
+					s1, _ := uuid.NewV7()
+					s2, _ := uuid.NewV7()
+					_, _ = pool.Exec(ctx, `
+						INSERT INTO approval_steps (id, request_type, request_id, step_order, approver_role, assigned_approver_id, original_approver_id, acted_by_user_id, decision, notes, acted_at)
+						VALUES ($1,'LEAVE',$2,1,'MANAGER',$3,$3,$3,'APPROVED','Disetujui',$5),
+						       ($4,'LEAVE',$2,2,'HR',NULL,NULL,$6,'APPROVED','Saldo & jadwal terverifikasi',$5)`,
+						s1, reqID, dirUID, s2, now.AddDate(0, 0, -12).UTC(), hrUID)
+					if bID, ok := balByCode["EMP00003"]; ok {
+						_, _ = pool.Exec(ctx, `UPDATE leave_balances SET used_days = used_days + 2.00, updated_at = NOW() WHERE id = $1`, bID)
+						lID, _ := uuid.NewV7()
+						_, _ = pool.Exec(ctx, `
+							INSERT INTO leave_balance_ledger (id, leave_balance_id, leave_request_id, entry_type, delta_days, notes, created_by, created_at)
+							VALUES ($1,$2,$3,'DEDUCTION',-2.00,'Pemakaian Cuti Tahunan',$4,$5)`,
+							lID, bID, reqID, hrUID, now.AddDate(0, 0, -12).UTC())
+					}
+					for _, ds := range []string{d1, d2} {
+						_, _ = pool.Exec(ctx, `
+							UPDATE attendance_records SET status = 'LEAVE', check_in_at = NULL, check_out_at = NULL, work_duration_minutes = 0, late_minutes = 0, review_notes = 'Sinkronisasi otomatis: Cuti Tahunan'
+							WHERE employee_id = $1 AND attendance_date = $2::date`, empIDByCode["EMP00003"], ds)
+					}
+					stats.leaveCount++
+				}
+			}
+
+			// B. Budi (EMP00005) — Cuti Tahunan 2 hari minggu depan (PENDING_MANAGER menunggu Raka)
+			fw1 := nextWorkday(today, 3)
+			fw2 := nextWorkday(fw1, 1)
+			reqBudi, _ := uuid.NewV7()
+			_, err = pool.Exec(ctx, `
+				INSERT INTO leave_requests (id, employee_id, leave_type_id, start_date, end_date, day_portion, total_working_days, reason, status, created_at, updated_at)
+				VALUES ($1,$2,$3,$4::date,$5::date,'FULL',2.00,'Rencana pulang kampung & acara keluarga','PENDING_MANAGER',$6,$6)`,
+				reqBudi, empIDByCode["EMP00005"], annualTypeID, fw1.Format("2006-01-02"), fw2.Format("2006-01-02"), now.Add(-6*time.Hour).UTC())
+			if err == nil {
+				s1, _ := uuid.NewV7()
+				s2, _ := uuid.NewV7()
+				sla := nextWorkday(today, 2).Add(17 * time.Hour).UTC()
+				_, _ = pool.Exec(ctx, `
+					INSERT INTO approval_steps (id, request_type, request_id, step_order, approver_role, assigned_approver_id, original_approver_id, decision, sla_due_at)
+					VALUES ($1,'LEAVE',$2,1,'MANAGER',$3,$3,'PENDING',$4),
+					       ($5,'LEAVE',$2,2,'HR',NULL,NULL,'PENDING',NULL)`,
+					s1, reqBudi, mgrUID, sla, s2)
+				if bID, ok := balByCode["EMP00005"]; ok {
+					_, _ = pool.Exec(ctx, `UPDATE leave_balances SET pending_days = pending_days + 2.00, updated_at = NOW() WHERE id = $1`, bID)
+				}
+				stats.leaveCount++
+			}
+
+			// C. Siti (EMP00006) — Cuti Sakit 1 hari (PENDING_HR menunggu Nadia HR setelah disetujui Raka)
+			if sickTypeID != uuid.Nil {
+				fwS := nextWorkday(today, 2)
+				reqSiti, _ := uuid.NewV7()
+				_, err = pool.Exec(ctx, `
+					INSERT INTO leave_requests (id, employee_id, leave_type_id, start_date, end_date, day_portion, total_working_days, reason, status, created_at, updated_at)
+					VALUES ($1,$2,$3,$4::date,$4::date,'FULL',1.00,'Kontrol rutin dokter gigi','PENDING_HR',$5,$5)`,
+					reqSiti, empIDByCode["EMP00006"], sickTypeID, fwS.Format("2006-01-02"), now.Add(-14*time.Hour).UTC())
+				if err == nil {
+					s1, _ := uuid.NewV7()
+					s2, _ := uuid.NewV7()
+					_, _ = pool.Exec(ctx, `
+						INSERT INTO approval_steps (id, request_type, request_id, step_order, approver_role, assigned_approver_id, original_approver_id, acted_by_user_id, decision, notes, acted_at)
+						VALUES ($1,'LEAVE',$2,1,'MANAGER',$3,$3,$3,'APPROVED','Silakan istirahat',$5),
+						       ($4,'LEAVE',$2,2,'HR',NULL,NULL,NULL,'PENDING','',NULL)`,
+						s1, reqSiti, mgrUID, s2, now.Add(-10*time.Hour).UTC())
+					stats.leaveCount++
+				}
+			}
+
+			// D. 1 contoh delegasi approval terjadwal bulan depan dari Raka Manager ke Nadia HR
+			delID, _ := uuid.NewV7()
+			delStart := today.AddDate(0, 0, 14).Format("2006-01-02")
+			delEnd := today.AddDate(0, 0, 18).Format("2006-01-02")
+			_, _ = pool.Exec(ctx, `
+				INSERT INTO approval_delegations (id, delegator_employee_id, delegatee_employee_id, start_date, end_date, reason, is_active, created_by)
+				VALUES ($1,$2,$3,$4::date,$5::date,'Kunjungan kerja luar kota cabang Surabaya',TRUE,$6)`,
+				delID, empIDByCode["EMP00004"], empIDByCode["EMP00002"], delStart, delEnd, mgrUID)
+		}
+	}
+
+	// 7. Seed 8 entri audit_logs realistis sepanjang 30 hari terakhir (hanya jika tabel masih kosong)
 	var existingAudit int
 	if err := pool.QueryRow(ctx, `SELECT COUNT(*) FROM audit_logs`).Scan(&existingAudit); err != nil {
 		return stats, err

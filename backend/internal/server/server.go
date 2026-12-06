@@ -16,6 +16,7 @@ import (
 	"hris/internal/config"
 	"hris/internal/employee"
 	"hris/internal/httpx"
+	"hris/internal/leave"
 	"hris/internal/mailer"
 	"hris/internal/org"
 	"hris/internal/rbac"
@@ -89,7 +90,9 @@ func NewWithOptions(cfg *config.Config, pool *pgxpool.Pool, opts Options) (*App,
 		}
 	}
 	employeeMod := employee.New(pool, auditLog, cipher, objStore, authMod.Service, mw)
-	attendanceMod := attendance.New(pool, auditLog, selfieStore, objStore, mw)
+	attendanceMod := attendance.New(pool, auditLog, selfieStore, objStore, mail, cfg.FrontendURL, mw)
+	leaveMod := leave.New(pool, auditLog, objStore, mail, cfg.FrontendURL, mw)
+	authMod.Handler.SetInboxProbe(leaveMod.Service.InboxProbe)
 
 	// Jadwalkan pembersihan berkala refresh_tokens yang sudah lama kedaluwarsa agar tabel tidak tumbuh tak terbatas.
 	pruneStop := make(chan struct{})
@@ -118,6 +121,7 @@ func NewWithOptions(cfg *config.Config, pool *pgxpool.Pool, opts Options) (*App,
 	orgMod.Register(api)
 	employeeMod.Register(api)
 	attendanceMod.Register(api)
+	leaveMod.Register(api)
 	api.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) {
 		pingCtx, cancel := context.WithTimeout(r.Context(), 2*time.Second)
 		defer cancel()
@@ -147,6 +151,7 @@ func NewWithOptions(cfg *config.Config, pool *pgxpool.Pool, opts Options) (*App,
 			authMod.Close()
 			employeeMod.Close()
 			attendanceMod.Close()
+			leaveMod.Close()
 		},
 	}, nil
 }

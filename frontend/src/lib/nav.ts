@@ -10,6 +10,7 @@ export interface NavItem {
   anyPermissions?: string[];
   group: string;
   icon: IconName;
+  badge?: number;
 }
 
 // Rute modul Fase 1+ ditambahkan di sini; menu otomatis tersaring sesuai permission & scope pengguna.
@@ -45,19 +46,70 @@ export const NAV_ITEMS: NavItem[] = [
     group: "Kehadiran",
     icon: "calendar",
   },
+  {
+    href: "/leaves",
+    label: "Cuti & Izin",
+    anyPermissions: ["leave.read", "leave.create"],
+    group: "Cuti & Approval",
+    icon: "briefcase",
+  },
+  {
+    href: "/leaves/calendar",
+    label: "Kalender Cuti",
+    permission: "leave.calendar",
+    group: "Cuti & Approval",
+    icon: "calendar",
+  },
+  {
+    href: "/approvals",
+    label: "Approval Inbox",
+    anyPermissions: [
+      "approval.inbox",
+      "leave.approve.manager",
+      "leave.approve.hr",
+      "attendance.correction.approve",
+      "overtime.approve",
+      "approval.delegate",
+    ],
+    group: "Cuti & Approval",
+    icon: "checkCircle",
+  },
+  {
+    href: "/leaves/reports",
+    label: "Rekap Cuti",
+    anyPermissions: ["leave.manage", "report.hr"],
+    group: "Cuti & Approval",
+    icon: "activity",
+  },
+  {
+    href: "/leaves/settings",
+    label: "Jenis Cuti",
+    permission: "leave.config",
+    group: "Cuti & Approval",
+    icon: "sliders",
+  },
   { href: "/admin/users", label: "Pengguna", permission: "system.manage", group: "Administrasi", icon: "key" },
   { href: "/admin/roles", label: "Role & Akses", permission: "system.manage", group: "Administrasi", icon: "shield" },
   { href: "/admin/audit-logs", label: "Audit Log", permission: "audit.read", group: "Administrasi", icon: "scroll" },
 ];
 
-export function visibleNav(perms: { code: string; scope: Scope }[]): NavItem[] {
+export function visibleNav(
+  perms: { code: string; scope: Scope }[],
+  opts?: { hasApprovalInbox?: boolean; pendingApprovalsCount?: number },
+): NavItem[] {
   const byCode = new Map(perms.map((p) => [p.code, p.scope]));
   return NAV_ITEMS.filter((n) => {
+    if (n.href === "/approvals" && opts?.hasApprovalInbox) {
+      return true;
+    }
     if (n.anyPermissions && n.anyPermissions.length > 0) {
       return n.anyPermissions.some((code) => byCode.has(code));
     }
     return !n.permission || byCode.has(n.permission);
   }).map((item) => {
+    if (item.href === "/approvals" && opts?.pendingApprovalsCount && opts.pendingApprovalsCount > 0) {
+      return { ...item, badge: opts.pendingApprovalsCount };
+    }
     if (item.href === "/employees") {
       const scope = byCode.get("employee.read");
       if (scope === "SELF") {

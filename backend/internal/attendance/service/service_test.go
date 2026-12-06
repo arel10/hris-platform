@@ -3,7 +3,11 @@ package service_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"math"
+	"net/http"
+	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -130,7 +134,35 @@ func (f *fakeRepo) CreateSchedule(_ context.Context, in domain.ScheduleInput) (*
 func (f *fakeRepo) UpdateSchedule(_ context.Context, id uuid.UUID, in domain.ScheduleInput) (*domain.WorkSchedule, error) {
 	return &domain.WorkSchedule{ID: id, Name: in.Name, WorkDays: in.WorkDays, StartTime: in.StartTime, EndTime: in.EndTime, IsDefault: in.IsDefault}, nil
 }
-func (f *fakeRepo) ListHolidays(context.Context, int) ([]domain.Holiday, error) { return nil, nil }
+func (f *fakeRepo) ListHolidays(_ context.Context, year int) ([]domain.Holiday, error) {
+	var out []domain.Holiday
+	prefix := fmt.Sprintf("%04d-", year)
+	for _, h := range f.holidays {
+		if year == 0 || strings.HasPrefix(h.HolidayDate, prefix) {
+			out = append(out, *h)
+		}
+	}
+	return out, nil
+}
+func (f *fakeRepo) UpsertSyncedHoliday(_ context.Context, in domain.HolidayInput, overwrite bool) (string, error) {
+	if cur, ok := f.holidays[in.HolidayDate]; ok {
+		if !overwrite || cur.HolidayType == domain.HolidayCompany {
+			return "skipped", nil
+		}
+		if cur.Name == in.Name && cur.HolidayType == in.HolidayType && cur.DeductsAnnualLeave == in.DeductsAnnualLeave {
+			return "skipped", nil
+		}
+		cur.Name = in.Name
+		cur.HolidayType = in.HolidayType
+		cur.DeductsAnnualLeave = in.DeductsAnnualLeave
+		return "updated", nil
+	}
+	f.holidays[in.HolidayDate] = &domain.Holiday{
+		ID: uuid.New(), HolidayDate: in.HolidayDate, Name: in.Name,
+		HolidayType: in.HolidayType, DeductsAnnualLeave: in.DeductsAnnualLeave,
+	}
+	return "created", nil
+}
 func (f *fakeRepo) GetHolidayByDate(_ context.Context, date string) (*domain.Holiday, error) {
 	if h, ok := f.holidays[date]; ok {
 		return h, nil
@@ -195,7 +227,27 @@ func (f *fakeRepo) ListRecords(context.Context, rbac.ResolvedScope, domain.Recor
 func (f *fakeRepo) MarkReviewed(context.Context, uuid.UUID, uuid.UUID, string) (*domain.AttendanceRecord, error) {
 	return nil, domain.ErrNotFound
 }
-func (f *fakeRepo) MarkIncompleteBefore(context.Context, string) (int64, error) { return 0, nil }
+func (f *fakeRepo) MarkIncompleteBefore(_ context.Context, beforeDate string) ([]domain.IncompleteNotice, error) {
+	var out []domain.IncompleteNotice
+	for _, r := range f.records {
+		if r.AttendanceDate < beforeDate && r.CheckInAt != nil && r.CheckOutAt == nil &&
+			(r.Status == domain.StatusPresent || r.Status == domain.StatusLate) {
+			r.Status = domain.StatusIncomplete
+			name := "Karyawan"
+			email := "emp@ranah.id"
+			if emp, ok := f.empByID[r.EmployeeID]; ok {
+				name = emp.FullName
+				email = strings.ToLower(emp.EmployeeCode) + "@ranah.id"
+			}
+			out = append(out, domain.IncompleteNotice{
+				EmployeeName:   name,
+				Email:          email,
+				AttendanceDate: r.AttendanceDate,
+			})
+		}
+	}
+	return out, nil
+}
 func (f *fakeRepo) CreateCorrection(_ context.Context, c *domain.AttendanceCorrection) (*domain.AttendanceCorrection, error) {
 	cp := *c
 	cp.ID = uuid.New()
@@ -290,6 +342,24 @@ func (f *fakeRepo) SumEmployeeOvertimeMinutes(_ context.Context, empID uuid.UUID
 	}
 	return total, nil
 }
+func (f *fakeRepo) ListApprovedOvertimeByEmployeeDate(_ context.Context, empID uuid.UUID, date string) ([]domain.OvertimeRequest, error) {
+	var out []domain.OvertimeRequest
+	for _, o := range f.overtimes {
+		if o.EmployeeID == empID && o.OvertimeDate == date && o.Status == domain.ReqApproved {
+			out = append(out, *o)
+		}
+	}
+	return out, nil
+}
+func (f *fakeRepo) ReconcileOvertimeMinutes(_ context.Context, id uuid.UUID, appMin int, mult float64) error {
+	o, ok := f.overtimes[id]
+	if !ok {
+		return domain.ErrNotFound
+	}
+	o.ApprovedMinutes = appMin
+	o.CalculatedMultiplierHours = mult
+	return nil
+}
 func (f *fakeRepo) Recap(context.Context, rbac.ResolvedScope, domain.RecapFilter, int, int, int) ([]domain.RecapRow, error) {
 	return nil, nil
 }
@@ -346,6 +416,20 @@ func TestCheckInOutGeofenceAndLateRules(t *testing.T) {
 	}
 	if outRec.WorkDurationMinutes != 480 {
 		t.Fatalf("work_duration_minutes=%d, want 480", outRec.WorkDurationMinutes)
+	}
+
+	// Double check-out harus ditolak 409 ALREADY_CHECKED_OUT
+	_, err = svc.CheckOut(context.Background(), uid, domain.CheckOutInput{Latitude: &lat, Longitude: &lng}, nil, "")
+	if !errors.As(err, &apiErr) || apiErr.Status != 409 || apiErr.Code != "ALREADY_CHECKED_OUT" {
+		t.Fatalf("double check-out harus 409 ALREADY_CHECKED_OUT, dapat %v", err)
+	}
+
+	// Check-in ulang setelah selesai check-out di hari yang sama harus ditolak 409 ATTENDANCE_ALREADY_COMPLETED
+	_, err = svc.CheckIn(context.Background(), uid, domain.CheckInInput{
+		WorkMode: domain.WorkModeOffice, Latitude: &lat, Longitude: &lng,
+	}, nil, "", "127.0.0.1", "test")
+	if !errors.As(err, &apiErr) || apiErr.Status != 409 || apiErr.Code != "ATTENDANCE_ALREADY_COMPLETED" {
+		t.Fatalf("check-in ulang setelah check-out harus 409 ATTENDANCE_ALREADY_COMPLETED, dapat %v", err)
 	}
 }
 
@@ -412,5 +496,267 @@ func TestCorrectionAndOvertimeApprovalRules(t *testing.T) {
 	}
 	if otDec.ApprovedMinutes != 120 || otDec.CalculatedMultiplierHours != 3.5 {
 		t.Fatalf("approved=%d mult=%.2f, want 120 / 3.5", otDec.ApprovedMinutes, otDec.CalculatedMultiplierHours)
+	}
+}
+
+type sentMail struct {
+	to, subject, body string
+}
+
+type fakeNotifier struct {
+	sent []sentMail
+}
+
+func (n *fakeNotifier) Send(to, subject, body string) error {
+	n.sent = append(n.sent, sentMail{to: to, subject: subject, body: body})
+	return nil
+}
+
+func TestLowGPSAccuracyAndFieldWFHValidation(t *testing.T) {
+	repo := newFakeRepo()
+	uid := uuid.New()
+	empID := uuid.New()
+	off := &domain.OfficeSummary{
+		ID: uuid.New(), Code: "HQ", Name: "HQ Jakarta",
+		Latitude: -6.2088, Longitude: 106.8456, GeofenceRadiusMeters: 100, Timezone: "Asia/Jakarta",
+	}
+	emp := &domain.EmployeeContext{EmployeeID: empID, UserID: &uid, EmployeeCode: "EMP00002", FullName: "Siti", Status: "ACTIVE", Office: off}
+	repo.empByUser[uid] = emp
+	repo.empByID[empID] = emp
+
+	loc := time.FixedZone("WIB", 7*3600)
+	now := time.Date(2026, 5, 4, 8, 5, 0, 0, loc)
+	svc := service.New(repo, nil, nil, func() time.Time { return now })
+
+	lat, lng := -6.2088, 106.8456
+	// 1. Mode FIELD tanpa catatan & tanpa selfie -> ditolak 400 VALIDATION_ERROR
+	_, err := svc.CheckIn(context.Background(), uid, domain.CheckInInput{
+		WorkMode: domain.WorkModeField, Latitude: &lat, Longitude: &lng,
+	}, nil, "", "127.0.0.1", "test")
+	var apiErr *httpx.APIError
+	if !errors.As(err, &apiErr) || apiErr.Status != 400 {
+		t.Fatalf("FIELD tanpa catatan/selfie harus 400, dapat %v", err)
+	}
+
+	// 2. Mode WFH tanpa catatan & tanpa selfie -> ditolak 400 VALIDATION_ERROR
+	_, err = svc.CheckIn(context.Background(), uid, domain.CheckInInput{
+		WorkMode: domain.WorkModeWFH, Latitude: &lat, Longitude: &lng,
+	}, nil, "", "127.0.0.1", "test")
+	if !errors.As(err, &apiErr) || apiErr.Status != 400 {
+		t.Fatalf("WFH tanpa catatan/selfie harus 400, dapat %v", err)
+	}
+
+	// 3. Mode OFFICE di dalam geofence tetapi akurasi GPS 220m (> 150m) -> ditandai requires_review = true
+	badAcc := 220.0
+	rec, err := svc.CheckIn(context.Background(), uid, domain.CheckInInput{
+		WorkMode: domain.WorkModeOffice, Latitude: &lat, Longitude: &lng, GPSAccuracyMeters: &badAcc,
+	}, nil, "", "127.0.0.1", "test")
+	if err != nil {
+		t.Fatalf("CheckIn low GPS accuracy gagal: %v", err)
+	}
+	if rec.IsOutsideGeofence {
+		t.Fatalf("jarak 0m tidak boleh outside geofence")
+	}
+	if !rec.RequiresReview {
+		t.Fatalf("akurasi GPS 220m harus menandai requires_review = true")
+	}
+
+	// 4. Mode FIELD dengan catatan pada hari berikutnya -> berhasil, lalu check-out dengan GPS 250m -> requires_review = true
+	now = time.Date(2026, 5, 5, 8, 5, 0, 0, loc)
+	goodAcc := 25.0
+	recField, err := svc.CheckIn(context.Background(), uid, domain.CheckInInput{
+		WorkMode: domain.WorkModeField, Latitude: &lat, Longitude: &lng, GPSAccuracyMeters: &goodAcc, Notes: "Kunjungan klien",
+	}, nil, "", "127.0.0.1", "test")
+	if err != nil {
+		t.Fatalf("CheckIn FIELD dengan catatan harus berhasil: %v", err)
+	}
+	if recField.RequiresReview {
+		t.Fatalf("FIELD dengan akurasi GPS bagus tidak boleh requires_review")
+	}
+
+	now = time.Date(2026, 5, 5, 17, 10, 0, 0, loc)
+	outBadAcc := 250.0
+	outRec, err := svc.CheckOut(context.Background(), uid, domain.CheckOutInput{
+		Latitude: &lat, Longitude: &lng, GPSAccuracyMeters: &outBadAcc,
+	}, nil, "")
+	if err != nil {
+		t.Fatalf("CheckOut low GPS accuracy gagal: %v", err)
+	}
+	if !outRec.RequiresReview {
+		t.Fatalf("CheckOut akurasi GPS 250m harus menandai requires_review = true")
+	}
+}
+
+func TestOvertimeReconcileOnCheckOutAndIncompleteReminder(t *testing.T) {
+	repo := newFakeRepo()
+	notifier := &fakeNotifier{}
+	empUID, mgrUID := uuid.New(), uuid.New()
+	empID, mgrID := uuid.New(), uuid.New()
+	off := &domain.OfficeSummary{
+		ID: uuid.New(), Code: "HQ", Name: "HQ", Latitude: -6.2, Longitude: 106.8, GeofenceRadiusMeters: 100, Timezone: "Asia/Jakarta",
+	}
+	emp := &domain.EmployeeContext{EmployeeID: empID, UserID: &empUID, EmployeeCode: "EMP00003", FullName: "Andi", Status: "ACTIVE", Office: off}
+	repo.empByUser[empUID] = emp
+	repo.empByID[empID] = emp
+
+	loc := time.FixedZone("WIB", 7*3600)
+	now := time.Date(2026, 5, 6, 8, 0, 0, 0, loc)
+	svc := service.NewWithNotifier(repo, nil, nil, notifier, "https://ranah.id", func() time.Time { return now })
+
+	lat, lng := -6.2, 106.8
+	if _, err := svc.CheckIn(context.Background(), empUID, domain.CheckInInput{
+		WorkMode: domain.WorkModeOffice, Latitude: &lat, Longitude: &lng,
+	}, nil, "", "127.0.0.1", "test"); err != nil {
+		t.Fatalf("CheckIn: %v", err)
+	}
+
+	// Ajukan & setujui SPL 17:30-19:30 (120 menit) SEBELUM check-out
+	ot, err := svc.CreateOvertime(context.Background(), empUID, domain.OvertimeInput{
+		OvertimeDate:   "2026-05-06",
+		PlannedStartAt: time.Date(2026, 5, 6, 17, 30, 0, 0, loc),
+		PlannedEndAt:   time.Date(2026, 5, 6, 19, 30, 0, 0, loc),
+		Reason:         "Deploy patch produksi",
+	})
+	if err != nil {
+		t.Fatalf("CreateOvertime: %v", err)
+	}
+	if _, err := svc.DecideOvertime(context.Background(), mgrUID, &mgrID, rbac.ResolvedScope{Type: rbac.ScopeAll}, ot.ID, domain.DecisionInput{
+		Decision: "APPROVED", Notes: "Silakan lanjut",
+	}); err != nil {
+		t.Fatalf("DecideOvertime: %v", err)
+	}
+
+	// Check-out lebih cepat pada 18:30 -> durasi lembur aktual hanya 60 menit (17:30..18:30)
+	now = time.Date(2026, 5, 6, 18, 30, 0, 0, loc)
+	if _, err := svc.CheckOut(context.Background(), empUID, domain.CheckOutInput{
+		Latitude: &lat, Longitude: &lng,
+	}, nil, ""); err != nil {
+		t.Fatalf("CheckOut: %v", err)
+	}
+
+	reconciled, err := repo.GetOvertimeByID(context.Background(), ot.ID)
+	if err != nil {
+		t.Fatalf("GetOvertimeByID: %v", err)
+	}
+	if reconciled.ApprovedMinutes != 60 || math.Abs(reconciled.CalculatedMultiplierHours-1.5) > 0.001 {
+		t.Fatalf("SPL tidak terekonsiliasi: approved=%d mult=%.2f, want 60 / 1.5", reconciled.ApprovedMinutes, reconciled.CalculatedMultiplierHours)
+	}
+	foundReconcileAudit := false
+	for _, a := range repo.audits {
+		if a.Action == "OVERTIME_RECONCILED_ON_CHECKOUT" {
+			foundReconcileAudit = true
+			break
+		}
+	}
+	if !foundReconcileAudit {
+		t.Fatalf("audit OVERTIME_RECONCILED_ON_CHECKOUT tidak tercatat")
+	}
+
+	// Check-in tanggal 7 tanpa check-out, lalu jalankan MarkIncompletePreviousDays pada tanggal 8
+	now = time.Date(2026, 5, 7, 8, 5, 0, 0, loc)
+	if _, err := svc.CheckIn(context.Background(), empUID, domain.CheckInInput{
+		WorkMode: domain.WorkModeOffice, Latitude: &lat, Longitude: &lng,
+	}, nil, "", "127.0.0.1", "test"); err != nil {
+		t.Fatalf("CheckIn tgl 7: %v", err)
+	}
+	now = time.Date(2026, 5, 8, 0, 15, 0, 0, loc)
+	marked, err := svc.MarkIncompletePreviousDays(context.Background())
+	if err != nil || marked != 1 {
+		t.Fatalf("MarkIncompletePreviousDays = (%d, %v), want (1, nil)", marked, err)
+	}
+	rec7, _ := repo.GetRecordByEmployeeDate(context.Background(), empID, "2026-05-07")
+	if rec7.Status != domain.StatusIncomplete {
+		t.Fatalf("status tgl 7 = %s, want INCOMPLETE", rec7.Status)
+	}
+	if len(notifier.sent) != 1 || !strings.Contains(notifier.sent[0].body, "https://ranah.id/attendance/requests") {
+		t.Fatalf("email pengingat INCOMPLETE tidak terkirim sesuai harapan: %+v", notifier.sent)
+	}
+}
+
+func TestParseAndSyncGoogleIndonesiaICS(t *testing.T) {
+	const sampleICS = "BEGIN:VCALENDAR\r\n" +
+		"VERSION:2.0\r\n" +
+		"PRODID:-//Google Inc//Google Calendar 70.9054//EN\r\n" +
+		"BEGIN:VEVENT\r\n" +
+		"DTSTART;VALUE=DATE:20260101\r\n" +
+		"DTEND;VALUE=DATE:20260102\r\n" +
+		"DESCRIPTION:Hari libur nasional\r\n" +
+		"SUMMARY:Hari Tahun Baru\r\n" +
+		"END:VEVENT\r\n" +
+		"BEGIN:VEVENT\r\n" +
+		"DTSTART;VALUE=DATE:20260219\r\n" +
+		"DTEND;VALUE=DATE:20260220\r\n" +
+		"DESCRIPTION:Perayaan\\nUntuk menyembunyikan kalender perayaan\\, buka Setela\r\n" +
+		" n Google Kalender\r\n" +
+		"SUMMARY:1 Ramadan\r\n" +
+		"END:VEVENT\r\n" +
+		"BEGIN:VEVENT\r\n" +
+		"DTSTART;VALUE=DATE:20260320\r\n" +
+		"DTEND;VALUE=DATE:20260321\r\n" +
+		"DESCRIPTION:Hari libur nasional\r\n" +
+		"SUMMARY:Cuti Bersama Idul\r\n" +
+		"  Fitri\r\n" +
+		"END:VEVENT\r\n" +
+		"BEGIN:VEVENT\r\n" +
+		"DTSTART;VALUE=DATE:20260817\r\n" +
+		"DTEND;VALUE=DATE:20260818\r\n" +
+		"DESCRIPTION:Hari libur nasional\r\n" +
+		"SUMMARY:Hari Proklamasi Kemerdekaan R.I.\r\n" +
+		"END:VEVENT\r\n" +
+		"BEGIN:VEVENT\r\n" +
+		"DTSTART;VALUE=DATE:20250817\r\n" +
+		"DTEND;VALUE=DATE:20250818\r\n" +
+		"DESCRIPTION:Hari libur nasional\r\n" +
+		"SUMMARY:Kemerdekaan 2025\r\n" +
+		"END:VEVENT\r\n" +
+		"END:VCALENDAR\r\n"
+
+	parsed, err := domain.ParseGoogleIndonesiaICS([]byte(sampleICS), 2026)
+	if err != nil {
+		t.Fatalf("ParseGoogleIndonesiaICS: %v", err)
+	}
+	if len(parsed) != 3 {
+		t.Fatalf("harus mem-parse tepat 3 tanggal merah 2026 (bukan Perayaan & bukan 2025), dapat %d: %+v", len(parsed), parsed)
+	}
+	if parsed[0].HolidayDate != "2026-01-01" || parsed[0].HolidayType != domain.HolidayNational || parsed[0].DeductsAnnualLeave {
+		t.Fatalf("entry 0 tidak sesuai: %+v", parsed[0])
+	}
+	if parsed[1].HolidayDate != "2026-03-20" || parsed[1].Name != "Cuti Bersama Idul Fitri" || parsed[1].HolidayType != domain.HolidayJointLeave || !parsed[1].DeductsAnnualLeave {
+		t.Fatalf("entry 1 (folded Cuti Bersama) tidak sesuai: %+v", parsed[1])
+	}
+
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "text/calendar; charset=utf-8")
+		_, _ = w.Write([]byte(sampleICS))
+	}))
+	defer ts.Close()
+
+	repo := newFakeRepo()
+	// Simpan libur COMPANY di 2026-08-17: tidak boleh ditimpa walau overwrite=true.
+	repo.holidays["2026-08-17"] = &domain.Holiday{
+		ID: uuid.New(), HolidayDate: "2026-08-17", Name: "Libur HUT Perusahaan", HolidayType: domain.HolidayCompany,
+	}
+	svc := service.New(repo, nil, nil, func() time.Time { return time.Date(2026, 6, 1, 9, 0, 0, 0, time.UTC) })
+	svc.SetHolidayFeed(ts.URL, ts.Client())
+
+	actor := uuid.New()
+	res1, err := svc.SyncHolidaysFromGoogle(context.Background(), actor, domain.SyncHolidaysRequest{Year: 2026})
+	if err != nil {
+		t.Fatalf("SyncHolidaysFromGoogle #1: %v", err)
+	}
+	if res1.Fetched != 3 || res1.Created != 2 || res1.Skipped != 1 {
+		t.Fatalf("hasil sync #1 salah: %+v", res1)
+	}
+	if repo.holidays["2026-08-17"].HolidayType != domain.HolidayCompany {
+		t.Fatalf("hari libur COMPANY tidak boleh tertimpa")
+	}
+
+	// Sinkronisasi ulang harus 100% idempoten (0 created, 3 skipped)
+	res2, err := svc.SyncHolidaysFromGoogle(context.Background(), actor, domain.SyncHolidaysRequest{Year: 2026, OverwriteExisting: true})
+	if err != nil {
+		t.Fatalf("SyncHolidaysFromGoogle #2: %v", err)
+	}
+	if res2.Created != 0 || res2.Updated != 0 || res2.Skipped != 3 {
+		t.Fatalf("hasil sync #2 harus idempoten: %+v", res2)
 	}
 }

@@ -1,6 +1,7 @@
 package handler
 
 import (
+	"context"
 	"net/http"
 	"strings"
 
@@ -21,6 +22,12 @@ type Handler struct {
 	passwordLimit *httpx.RateLimiter
 	cookieDomain  string
 	cookieSecure  bool
+	inboxProbe    func(ctx context.Context, p *rbac.Principal) (bool, int)
+}
+
+// SetInboxProbe memasang callback ringan (dari modul leave/approval) untuk mengisi has_approval_inbox & pending_approvals_count pada GET /auth/me.
+func (h *Handler) SetInboxProbe(fn func(ctx context.Context, p *rbac.Principal) (bool, int)) {
+	h.inboxProbe = fn
 }
 
 func New(svc *service.Service, mw *rbac.Middleware, loginIP, email, refreshLim, passwordLim *httpx.RateLimiter, cookieDomain string, cookieSecure bool) *Handler {
@@ -190,7 +197,12 @@ func (h *Handler) logout(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) me(w http.ResponseWriter, r *http.Request) {
-	httpx.JSON(w, r, http.StatusOK, domain.MeFromPrincipal(rbac.PrincipalFrom(r.Context())))
+	p := rbac.PrincipalFrom(r.Context())
+	me := domain.MeFromPrincipal(p)
+	if p != nil && p.Stage == security.StageFull && h.inboxProbe != nil {
+		me.HasApprovalInbox, me.PendingApprovalsCount = h.inboxProbe(r.Context(), p)
+	}
+	httpx.JSON(w, r, http.StatusOK, me)
 }
 
 func (h *Handler) changePassword(w http.ResponseWriter, r *http.Request) {

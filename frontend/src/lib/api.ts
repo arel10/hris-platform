@@ -136,11 +136,14 @@ export type Scope = "ALL" | "DEPARTMENT" | "DIRECT_REPORTS" | "SELF" | "LIMITED"
 
 export interface Me {
   id: string;
+  employee_id?: string | null;
   email: string;
   full_name: string;
   role: { id: string; code: string; name: string };
   stage: "full" | "setup_2fa" | "pending_2fa";
   totp_enabled: boolean;
   requires_2fa: boolean;
+  has_approval_inbox?: boolean;
+  pending_approvals_count?: number;
   permissions: { code: string; scope: Scope }[];
 }

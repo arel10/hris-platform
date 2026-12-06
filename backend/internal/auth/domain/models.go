@@ -76,14 +76,17 @@ type PermissionDTO struct {
 }
 
 type MeDTO struct {
-	ID          uuid.UUID       `json:"id"`
-	Email       string          `json:"email"`
-	FullName    string          `json:"full_name"`
-	Role        map[string]any  `json:"role"`
-	Stage       security.Stage  `json:"stage"`
-	TOTPEnabled bool            `json:"totp_enabled"`
-	Requires2FA bool            `json:"requires_2fa"`
-	Permissions []PermissionDTO `json:"permissions"`
+	ID                    uuid.UUID       `json:"id"`
+	EmployeeID            *uuid.UUID      `json:"employee_id,omitempty"`
+	Email                 string          `json:"email"`
+	FullName              string          `json:"full_name"`
+	Role                  map[string]any  `json:"role"`
+	Stage                 security.Stage  `json:"stage"`
+	TOTPEnabled           bool            `json:"totp_enabled"`
+	Requires2FA           bool            `json:"requires_2fa"`
+	HasApprovalInbox      bool            `json:"has_approval_inbox"`
+	PendingApprovalsCount int             `json:"pending_approvals_count"`
+	Permissions           []PermissionDTO `json:"permissions"`
 }
 
 // MeFromPrincipal membangun MeDTO terurut deterministik dari Principal RBAC.
@@ -102,6 +105,7 @@ func MeFromPrincipal(p *rbac.Principal) MeDTO {
 	}
 	return MeDTO{
 		ID:          p.UserID,
+		EmployeeID:  p.EmployeeID,
 		Email:       p.Email,
 		FullName:    p.FullName,
 		Role:        map[string]any{"id": p.RoleID, "code": p.RoleCode, "name": p.RoleName},

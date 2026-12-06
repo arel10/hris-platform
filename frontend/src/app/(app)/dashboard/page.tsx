@@ -5,7 +5,9 @@ import { Avatar, StatCard } from "@/components/ui";
 import {
   IconActivity,
   IconArrowRight,
+  IconBriefcase,
   IconBuilding,
+  IconCalendar,
   IconCheckCircle,
   IconClock,
   IconFileText,
@@ -19,7 +21,9 @@ import {
 const MODULE_INFO: Record<string, { label: string; icon: typeof IconUsers }> = {
   employee: { label: "Karyawan", icon: IconUsers },
   attendance: { label: "Kehadiran & Lembur", icon: IconCheckCircle },
-  leave: { label: "Cuti & Izin", icon: IconFileText },
+  overtime: { label: "Lembur (SPL)", icon: IconClock },
+  leave: { label: "Cuti & Izin", icon: IconBriefcase },
+  approval: { label: "Approval & Delegasi", icon: IconCheckCircle },
   payroll: { label: "Penggajian", icon: IconWallet },
   report: { label: "Laporan", icon: IconActivity },
   org: { label: "Organisasi", icon: IconBuilding },
@@ -38,7 +42,41 @@ export default async function DashboardPage() {
   const empScope = scopeOf(me, "employee.read");
   const isSelfEmp = empScope === "SELF";
 
+  const pendingCount = me.pending_approvals_count ?? 0;
+
   const quickLinks = [
+    {
+      href: "/approvals",
+      title: pendingCount > 0 ? `Approval Inbox (${pendingCount} menunggu)` : "Approval Inbox",
+      desc: "Setujui atau tolak pengajuan cuti, koreksi absensi, lembur (SPL), serta kelola delegasi approval.",
+      tag: pendingCount > 0 ? `${pendingCount} Tertunda` : "Approval",
+      icon: IconCheckCircle,
+      show: Boolean(me.has_approval_inbox) || can(me, "approval.inbox") || can(me, "approval.delegate"),
+    },
+    {
+      href: "/leaves",
+      title: "Cuti & Izin",
+      desc: "Lihat saldo cuti tahunan, buku besar mutasi, ajukan cuti/izin, dan pantau status persetujuan.",
+      tag: "Cuti",
+      icon: IconBriefcase,
+      show: can(me, "leave.read") || can(me, "leave.create"),
+    },
+    {
+      href: "/leaves/calendar",
+      title: "Kalender Cuti",
+      desc: "Pantau jadwal cuti, sakit, izin tim, dan hari libur nasional dalam tampilan bulanan.",
+      tag: "Cuti",
+      icon: IconCalendar,
+      show: can(me, "leave.calendar"),
+    },
+    {
+      href: "/leaves/reports",
+      title: "Rekap & Saldo Cuti",
+      desc: "Laporan pemakaian cuti, sisa saldo, potongan cuti bersama, serta ekspor Excel & PDF.",
+      tag: "Cuti",
+      icon: IconActivity,
+      show: can(me, "report.hr") || can(me, "leave.manage"),
+    },
     {
       href: "/attendance",
       title: "Absensi Harian",
@@ -134,6 +172,13 @@ export default async function DashboardPage() {
           </div>
 
           <div className="flex flex-wrap items-center gap-2.5">
+            {pendingCount > 0 && (
+              <Link href="/approvals" className="btn-accent btn-sm">
+                <IconCheckCircle size={15} />
+                {pendingCount} Menunggu Approval
+                <IconArrowRight size={14} />
+              </Link>
+            )}
             {can(me, "employee.read") && (
               <Link href="/employees" className="btn-primary btn-sm">
                 {isSelfEmp ? <IconUser size={15} /> : <IconUsers size={15} />}

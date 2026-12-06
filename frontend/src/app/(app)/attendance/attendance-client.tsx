@@ -422,6 +422,23 @@ export function AttendanceClient({
                     : "—"
                 }
               />
+              <InfoField
+                label="Akurasi GPS"
+                value={
+                  selected.check_in_accuracy_m != null || selected.check_out_accuracy_m != null
+                    ? [
+                        selected.check_in_accuracy_m != null
+                          ? `Masuk ±${Math.round(selected.check_in_accuracy_m)} m${selected.check_in_accuracy_m > 150 ? " (rendah)" : ""}`
+                          : null,
+                        selected.check_out_accuracy_m != null
+                          ? `Pulang ±${Math.round(selected.check_out_accuracy_m)} m${selected.check_out_accuracy_m > 150 ? " (rendah)" : ""}`
+                          : null,
+                      ]
+                        .filter(Boolean)
+                        .join(" · ")
+                    : "—"
+                }
+              />
               <InfoField label="Durasi kerja" value={formatMinutes(selected.work_duration_minutes)} />
               {selected.check_in_notes && (
                 <InfoField label="Catatan check-in" value={selected.check_in_notes} className="sm:col-span-2" />

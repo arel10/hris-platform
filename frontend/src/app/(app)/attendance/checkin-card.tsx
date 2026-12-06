@@ -1,8 +1,10 @@
 "use client";
 
+import Link from "next/link";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api, apiForm, ApiError } from "@/lib/api";
 import { Alert, StatusBadge } from "@/components/ui";
+import { Modal } from "@/components/modal";
 import {
   IconCheckCircle,
   IconClock,
@@ -46,6 +48,7 @@ export function CheckinCard({ onMutated }: Props) {
   const [locating, setLocating] = useState(false);
   const [geoErr, setGeoErr] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [confirmOutOpen, setConfirmOutOpen] = useState(false);
   const [clockText, setClockText] = useState("--:--:--");
 
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -148,6 +151,8 @@ export function CheckinCard({ onMutated }: Props) {
     return haversineMeters(pos.lat, pos.lng, today.office.latitude, today.office.longitude);
   }, [pos, today?.office]);
 
+  const lowGPSAccuracy = pos !== null && pos.accuracy > 150;
+
   const outsideGeofence =
     workMode === "OFFICE" &&
     distance !== null &&
@@ -157,6 +162,10 @@ export function CheckinCard({ onMutated }: Props) {
   async function submitAction(kind: "check-in" | "check-out") {
     if (!pos) {
       setError("Koordinat GPS belum terbaca. Tekan tombol 'Perbarui GPS' terlebih dahulu.");
+      return;
+    }
+    if (kind === "check-in" && (workMode === "FIELD" || workMode === "WFH") && !notes.trim() && !selfie) {
+      setError("Mode Lapangan atau WFH wajib menyertakan catatan singkat atau foto selfie.");
       return;
     }
     if (selfie && selfie.size > 5 * 1024 * 1024) {
@@ -192,13 +201,18 @@ export function CheckinCard({ onMutated }: Props) {
 
       setNotes("");
       setSelfie(null);
+      setConfirmOutOpen(false);
       if (fileInputRef.current) fileInputRef.current.value = "";
       setInfo(
         kind === "check-in"
-          ? rec.is_outside_geofence
-            ? "Check-in berhasil dicatat di luar radius geofence (ditandai untuk tinjauan HR)."
+          ? rec.requires_review
+            ? rec.is_outside_geofence
+              ? "Check-in berhasil dicatat di luar radius geofence (ditandai untuk tinjauan HR)."
+              : "Check-in berhasil dicatat dengan akurasi GPS rendah (ditandai untuk tinjauan HR)."
             : "Check-in berhasil dicatat. Selamat bekerja!"
-          : `Check-out berhasil dicatat. Durasi kerja: ${formatMinutes(rec.work_duration_minutes)}.`,
+          : rec.requires_review && lowGPSAccuracy
+            ? `Check-out berhasil dicatat dengan akurasi GPS rendah (ditandai review HR). Durasi kerja: ${formatMinutes(rec.work_duration_minutes)}.`
+            : `Check-out berhasil dicatat. Durasi kerja: ${formatMinutes(rec.work_duration_minutes)}.`,
       );
       await loadToday();
       onMutated();
@@ -233,6 +247,14 @@ export function CheckinCard({ onMutated }: Props) {
   const rec = today.record;
   const checkedIn = Boolean(rec?.check_in_at);
   const checkedOut = Boolean(rec?.check_out_at);
+  const requiresProofOnCheckIn = !checkedIn && (workMode === "FIELD" || workMode === "WFH");
+
+  // Cek apakah saat ini lebih awal dari jam pulang jadwal (untuk peringatan sebelum check-out)
+  const isEarlyCheckout = (() => {
+    if (!checkedIn || checkedOut || !today.schedule?.end_time) return false;
+    const nowHM = clockText.slice(0, 5);
+    return /^\d{2}:\d{2}$/.test(nowHM) && nowHM < today.schedule.end_time;
+  })();
 
   return (
     <section className="card overflow-hidden">
@@ -309,15 +331,19 @@ export function CheckinCard({ onMutated }: Props) {
           )}
 
           {checkedIn && checkedOut ? (
-            <div className="flex flex-col items-center justify-center gap-2 py-6 text-center">
+            <div className="flex flex-col items-center justify-center gap-2.5 py-5 text-center">
               <span className="grid h-12 w-12 place-items-center rounded-full border border-emerald-200 bg-emerald-50 text-emerald-600">
                 <IconCheckCircle size={24} />
               </span>
-              <p className="text-[15px] font-semibold text-ink">Absensi hari ini selesai</p>
-              <p className="max-w-sm text-[13px] text-muted">
-                Anda tercatat hadir ({WORK_MODE_LABEL[rec!.work_mode]}) dengan total durasi kerja{" "}
-                <strong className="text-ink">{formatMinutes(rec!.work_duration_minutes)}</strong>.
+              <p className="text-[15px] font-semibold text-ink">Absensi hari ini sudah selesai</p>
+              <p className="max-w-md text-[13px] leading-relaxed text-muted">
+                Check-in &amp; check-out hari ini telah tercatat ({WORK_MODE_LABEL[rec!.work_mode]} · durasi{" "}
+                <strong className="text-ink">{formatMinutes(rec!.work_duration_minutes)}</strong>). Anda tidak dapat
+                melakukan check-in atau check-out ulang pada tanggal yang sama.
               </p>
+              <Link href="/attendance/requests" className="btn-secondary btn-sm mt-1">
+                Ada kesalahan jam? Ajukan koreksi absensi
+              </Link>
             </div>
           ) : (
             <>
@@ -363,6 +389,11 @@ export function CheckinCard({ onMutated }: Props) {
                             · Di luar radius (ditandai review HR)
                           </span>
                         )}
+                        {lowGPSAccuracy && (
+                          <span className="ml-2 font-sans font-medium text-amber-700">
+                            · Akurasi GPS rendah (&gt;150 m, ditandai review HR)
+                          </span>
+                        )}
                       </p>
                     </>
                   ) : geoErr ? (
@@ -382,24 +413,30 @@ export function CheckinCard({ onMutated }: Props) {
                 </button>
               </div>
 
-              {/* Catatan & Selfie opsional */}
+              {/* Catatan & Selfie */}
               <div className="grid gap-3 sm:grid-cols-2">
                 <div>
                   <label className="label" htmlFor="att-notes">
-                    Catatan (opsional)
+                    {requiresProofOnCheckIn ? "Catatan (wajib bila tanpa selfie)" : "Catatan (opsional)"}
                   </label>
                   <input
                     id="att-notes"
                     className="input"
                     maxLength={500}
-                    placeholder={workMode === "FIELD" ? "Contoh: Kunjungan klien di Sudirman" : "Catatan singkat…"}
+                    placeholder={
+                      workMode === "FIELD"
+                        ? "Contoh: Kunjungan klien di Sudirman"
+                        : workMode === "WFH"
+                          ? "Contoh: Penyelesaian laporan dari rumah"
+                          : "Catatan singkat…"
+                    }
                     value={notes}
                     onChange={(e) => setNotes(e.target.value)}
                   />
                 </div>
                 <div>
                   <label className="label" htmlFor="att-selfie">
-                    Foto selfie (opsional, maks 5 MB)
+                    {requiresProofOnCheckIn ? "Foto selfie (atau isi catatan, maks 5 MB)" : "Foto selfie (opsional, maks 5 MB)"}
                   </label>
                   <label
                     htmlFor="att-selfie"
@@ -435,7 +472,7 @@ export function CheckinCard({ onMutated }: Props) {
                   <button
                     type="button"
                     disabled={busy || !pos}
-                    onClick={() => submitAction("check-out")}
+                    onClick={() => setConfirmOutOpen(true)}
                     className="btn-primary w-full sm:w-auto"
                   >
                     <IconClock size={16} />
@@ -447,6 +484,46 @@ export function CheckinCard({ onMutated }: Props) {
           )}
         </div>
       </div>
+
+      <Modal
+        open={confirmOutOpen}
+        size="sm"
+        icon={<IconClock size={18} />}
+        eyebrow="Konfirmasi check-out"
+        title="Akhiri kehadiran hari ini?"
+        description="Setelah check-out dicatat, Anda tidak dapat melakukan check-in atau check-out lagi pada tanggal yang sama."
+        onClose={() => !busy && setConfirmOutOpen(false)}
+        footer={
+          <>
+            <button type="button" className="btn-secondary" disabled={busy} onClick={() => setConfirmOutOpen(false)}>
+              Batal
+            </button>
+            <button
+              type="button"
+              className="btn-primary"
+              disabled={busy || !pos}
+              onClick={() => submitAction("check-out")}
+            >
+              {busy ? "Memproses…" : "Ya, check-out sekarang"}
+            </button>
+          </>
+        }
+      >
+        <div className="space-y-3 text-[13px] leading-relaxed text-muted">
+          {isEarlyCheckout && today.schedule && (
+            <div className="rounded-xl border border-amber-200 bg-amber-50 px-3.5 py-2.5 text-xs text-amber-900">
+              <strong>Pulang lebih awal:</strong> Jadwal pulang Anda pukul{" "}
+              <span className="font-mono font-semibold">{today.schedule.end_time}</span> (sekarang{" "}
+              <span className="font-mono font-semibold">{clockText.slice(0, 5)}</span>). Pastikan Anda memang sudah
+              selesai bekerja hari ini.
+            </div>
+          )}
+          <p>
+            Jika nanti terjadi kesalahan pencatatan jam, penyesuaian hanya dapat dilakukan melalui pengajuan{" "}
+            <strong className="text-ink">Koreksi Absensi</strong> dengan persetujuan atasan.
+          </p>
+        </div>
+      </Modal>
     </section>
   );
 }

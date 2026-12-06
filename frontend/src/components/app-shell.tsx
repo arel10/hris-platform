@@ -35,6 +35,7 @@ export interface ShellNavItem {
   href: string;
   label: string;
   icon: IconName;
+  badge?: number;
 }
 
 export interface ShellNavGroup {
@@ -47,7 +48,11 @@ const CRUMB_LABELS: Record<string, string> = {
   attendance: "Absensi",
   requests: "Koreksi & Lembur",
   recap: "Rekap Absensi",
-  settings: "Jadwal & Libur",
+  settings: "Pengaturan",
+  leaves: "Cuti & Izin",
+  calendar: "Kalender Cuti",
+  reports: "Rekap Cuti",
+  approvals: "Approval Inbox",
   employees: "Karyawan",
   new: "Tambah Karyawan",
   import: "Import Excel",
@@ -57,6 +62,11 @@ const CRUMB_LABELS: Record<string, string> = {
   users: "Pengguna",
   roles: "Role & Akses",
   "audit-logs": "Audit Log",
+};
+
+const PATH_CRUMB_LABELS: Record<string, string> = {
+  "/attendance/settings": "Jadwal & Libur",
+  "/leaves/settings": "Jenis Cuti",
 };
 
 const NON_ROUTABLE_CRUMBS = new Set(["/admin"]);
@@ -71,9 +81,11 @@ function useCrumbs(employeesLabel: string) {
     const isId = /^[0-9a-f-]{16,}$/i.test(part);
     const label = isId
       ? "Detail Karyawan"
-      : part === "employees"
-        ? employeesLabel
-        : CRUMB_LABELS[part] ?? part;
+      : PATH_CRUMB_LABELS[href]
+        ? PATH_CRUMB_LABELS[href]
+        : part === "employees"
+          ? employeesLabel
+          : CRUMB_LABELS[part] ?? part;
     crumbs.push({ label, href, linkable: !NON_ROUTABLE_CRUMBS.has(href) });
   });
   if (crumbs.length === 0) crumbs.push({ label: "Beranda", href: "/dashboard", linkable: true });
@@ -156,10 +168,20 @@ export function AppShell({
     return !allHrefs.some((other) => other !== href && other.startsWith(href + "/") && (pathname === other || pathname.startsWith(other + "/")));
   };
 
-  const bottomItems: ShellNavItem[] = [
-    ...navGroups.flatMap((g) => g.items).filter((item) => item.href !== "/profile").slice(0, 3),
-    { href: "/profile", label: "Akun", icon: "user" },
-  ];
+  const flatItems = navGroups.flatMap((g) => g.items);
+  const preferredMobileHrefs = ["/dashboard", "/attendance", "/leaves", "/approvals"];
+  const pickedMobile: ShellNavItem[] = [];
+  for (const h of preferredMobileHrefs) {
+    const found = flatItems.find((i) => i.href === h);
+    if (found && pickedMobile.length < 3) pickedMobile.push(found);
+  }
+  for (const item of flatItems) {
+    if (pickedMobile.length >= 3) break;
+    if (item.href !== "/profile" && !pickedMobile.some((p) => p.href === item.href)) {
+      pickedMobile.push(item);
+    }
+  }
+  const bottomItems: ShellNavItem[] = [...pickedMobile, { href: "/profile", label: "Akun", icon: "user" }];
 
   return (
     <div className="min-h-screen bg-canvas lg:flex">
@@ -210,7 +232,17 @@ export function AppShell({
                           className={active ? "text-emerald-400" : "text-faint transition-colors group-hover:text-ink"}
                         />
                         {!collapsed && <span className="truncate">{item.label}</span>}
-                        {!collapsed && active && <span className="ml-auto h-1.5 w-1.5 rounded-full bg-emerald-400" />}
+                        {!collapsed && item.badge && item.badge > 0 ? (
+                          <span
+                            className={`ml-auto inline-flex min-w-[20px] items-center justify-center rounded-full px-1.5 py-0.5 font-mono text-[10px] font-semibold ${
+                              active ? "bg-emerald-500 text-white" : "bg-amber-100 text-amber-800"
+                            }`}
+                          >
+                            {item.badge > 99 ? "99+" : item.badge}
+                          </span>
+                        ) : (
+                          !collapsed && active && <span className="ml-auto h-1.5 w-1.5 rounded-full bg-emerald-400" />
+                        )}
                       </Link>
                     </li>
                   );

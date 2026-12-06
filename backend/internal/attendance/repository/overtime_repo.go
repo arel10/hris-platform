@@ -151,6 +151,31 @@ func (r *Postgres) UpdateOvertimeDecision(ctx context.Context, id uuid.UUID, sta
 	return scanOvertime(r.q.QueryRow(ctx, otSelect+` WHERE o.id = $1`, id))
 }
 
+func (r *Postgres) ListApprovedOvertimeByEmployeeDate(ctx context.Context, employeeID uuid.UUID, date string) ([]domain.OvertimeRequest, error) {
+	rows, err := r.q.Query(ctx, otSelect+` WHERE o.employee_id = $1 AND o.overtime_date = $2::date AND o.status = 'APPROVED' ORDER BY o.created_at ASC`, employeeID, date)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := make([]domain.OvertimeRequest, 0)
+	for rows.Next() {
+		o, err := scanOvertime(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, *o)
+	}
+	return out, rows.Err()
+}
+
+func (r *Postgres) ReconcileOvertimeMinutes(ctx context.Context, id uuid.UUID, approvedMinutes int, multiplierHours float64) error {
+	_, err := r.q.Exec(ctx, `
+		UPDATE overtime_requests
+		SET approved_minutes = $2, calculated_multiplier_hours = $3, updated_at = NOW()
+		WHERE id = $1 AND status = 'APPROVED'`, id, approvedMinutes, multiplierHours)
+	return err
+}
+
 func (r *Postgres) SumEmployeeOvertimeMinutes(ctx context.Context, employeeID uuid.UUID, fromDate, toDate string, excludeID *uuid.UUID) (int, error) {
 	var total int
 	q := `SELECT COALESCE(SUM(CASE WHEN status = 'APPROVED' THEN approved_minutes ELSE planned_minutes END), 0)
