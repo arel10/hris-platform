@@ -53,6 +53,9 @@ const CRUMB_LABELS: Record<string, string> = {
   calendar: "Kalender Cuti",
   reports: "Rekap Cuti",
   approvals: "Approval Inbox",
+  payroll: "Penggajian",
+  payslips: "Slip Gaji",
+  components: "Komponen & Gaji",
   employees: "Karyawan",
   new: "Tambah Karyawan",
   import: "Import Excel",
@@ -67,6 +70,7 @@ const CRUMB_LABELS: Record<string, string> = {
 const PATH_CRUMB_LABELS: Record<string, string> = {
   "/attendance/settings": "Jadwal & Libur",
   "/leaves/settings": "Jenis Cuti",
+  "/reports": "Laporan Strategis",
 };
 
 const NON_ROUTABLE_CRUMBS = new Set(["/admin"]);
@@ -76,11 +80,14 @@ function useCrumbs(employeesLabel: string) {
   const parts = pathname.split("/").filter(Boolean);
   const crumbs: { label: string; href: string; linkable: boolean }[] = [];
   let href = "";
-  parts.forEach((part) => {
+  parts.forEach((part, idx) => {
     href += `/${part}`;
     const isId = /^[0-9a-f-]{16,}$/i.test(part);
+    const prevPart = idx > 0 ? parts[idx - 1] : "";
     const label = isId
-      ? "Detail Karyawan"
+      ? prevPart === "payroll"
+        ? "Detail Periode Payroll"
+        : "Detail Karyawan"
       : PATH_CRUMB_LABELS[href]
         ? PATH_CRUMB_LABELS[href]
         : part === "employees"

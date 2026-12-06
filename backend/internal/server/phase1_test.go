@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -112,9 +113,9 @@ func (s *smtpSink) tokenFor(t *testing.T, recipient string) string {
 	t.Helper()
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	for i := len(s.msgs) - 1; i >= 0; i-- {
-		if strings.Contains(strings.ToLower(s.msgs[i]), strings.ToLower(recipient)) {
-			if m := tokenRe.FindStringSubmatch(s.msgs[i]); m != nil {
+	for _, msg := range slices.Backward(s.msgs) {
+		if strings.Contains(strings.ToLower(msg), strings.ToLower(recipient)) {
+			if m := tokenRe.FindStringSubmatch(msg); m != nil {
 				return m[1]
 			}
 		}

@@ -147,13 +147,6 @@ func (s *Service) record(ctx context.Context, repo domain.Repository, actor uuid
 		EntityID: &id, Severity: sev, OldValues: oldV, NewValues: newV})
 }
 
-func fmtDate(v any) any {
-	if t, ok := v.(time.Time); ok {
-		return t.Format(domain.DateLayout)
-	}
-	return v
-}
-
 func strPtr(s string) *string {
 	if s == "" {
 		return nil

@@ -377,6 +377,10 @@ func run(allowNonDev, resetDB bool) error {
 	if err != nil {
 		return fmt.Errorf("seed operational history: %w", err)
 	}
+	payStats, err := seedPayrollDemo(ctx, pool, cipher, userIDByEmail, empIDByCode)
+	if err != nil {
+		return fmt.Errorf("seed payroll demo: %w", err)
+	}
 
 	fmt.Println("")
 	fmt.Println("=== Ranah Data Seeder Selesai ===")
@@ -386,6 +390,8 @@ func run(allowNonDev, resetDB bool) error {
 	fmt.Printf("Pengguna   : %d (Karyawan: %d)\n", len(seeds), len(empIDByCode))
 	fmt.Printf("Riwayat 30h: %d absensi, %d koreksi, %d lembur (SPL), %d cuti, %d audit log\n",
 		histStats.attendanceCount, histStats.correctionCount, histStats.overtimeCount, histStats.leaveCount, histStats.auditCount)
+	fmt.Printf("Payroll    : %d struktur gaji, %d periode, %d slip gaji terbit\n",
+		payStats.structures, payStats.periods, payStats.payslips)
 	if usingEnvAdmin {
 		fmt.Println("Super Admin: menggunakan BOOTSTRAP_ADMIN_EMAIL & BOOTSTRAP_ADMIN_PASSWORD dari .env.")
 	}

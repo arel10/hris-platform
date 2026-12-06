@@ -92,6 +92,21 @@ export const ACTION_LABELS: Record<string, string> = {
   LEAVE_EXPORTED: "Export rekap cuti",
   APPROVAL_DELEGATION_CREATED: "Membuat delegasi approval",
   APPROVAL_DELEGATION_DEACTIVATED: "Menonaktifkan delegasi approval",
+  PAYROLL_COMPONENT_CREATED: "Menambahkan komponen gaji",
+  PAYROLL_COMPONENT_UPDATED: "Memperbarui komponen gaji",
+  SALARY_STRUCTURE_UPDATED: "Memperbarui struktur gaji karyawan",
+  PAYROLL_PERIOD_CREATED: "Membuat periode payroll",
+  PAYROLL_CALCULATED: "Menjalankan kalkulasi batch payroll",
+  PAYROLL_VERIFIED: "Memverifikasi payroll (Finance)",
+  PAYROLL_APPROVED: "Menyetujui payroll (Director)",
+  PAYROLL_REJECTED: "Mengembalikan payroll untuk revisi",
+  PAYROLL_LOCKED: "Mengunci payroll & menerbitkan slip gaji",
+  PAYROLL_ADJUSTMENT_CREATED: "Membuat adjustment / rapel payroll",
+  PAYROLL_ADJUSTMENT_CANCELLED: "Membatalkan adjustment payroll",
+  PAYSLIP_DOWNLOADED: "Mengunduh PDF slip gaji",
+  PAYROLL_BANK_EXPORTED: "Export CSV transfer bank payroll",
+  PAYROLL_REPORT_EXPORTED: "Export laporan payroll",
+  HR_REPORT_EXPORTED: "Export laporan SDM (HR)",
 };
 
 export const ENTITY_OPTIONS: Array<{ value: string; label: string }> = [
@@ -113,6 +128,12 @@ export const ENTITY_OPTIONS: Array<{ value: string; label: string }> = [
   { value: "LEAVE_TYPE", label: "Jenis Cuti" },
   { value: "LEAVE_BALANCE", label: "Saldo Cuti" },
   { value: "APPROVAL_DELEGATION", label: "Delegasi Approval" },
+  { value: "PAYROLL_COMPONENT", label: "Komponen Gaji" },
+  { value: "EMPLOYEE_SALARY", label: "Struktur Gaji" },
+  { value: "PAYROLL_PERIOD", label: "Periode Payroll" },
+  { value: "PAYROLL_ADJUSTMENT", label: "Adjustment / Rapel" },
+  { value: "PAYSLIP", label: "Slip Gaji" },
+  { value: "REPORT", label: "Laporan Strategis" },
 ];
 
 export const ENTITY_META: Record<
@@ -136,6 +157,12 @@ export const ENTITY_META: Record<
   LEAVE_TYPE: { label: "Jenis Cuti", tone: "neutral" },
   LEAVE_BALANCE: { label: "Saldo Cuti", tone: "brand" },
   APPROVAL_DELEGATION: { label: "Delegasi", tone: "warning" },
+  PAYROLL_COMPONENT: { label: "Komponen Gaji", tone: "neutral" },
+  EMPLOYEE_SALARY: { label: "Struktur Gaji", tone: "brand" },
+  PAYROLL_PERIOD: { label: "Payroll", tone: "success" },
+  PAYROLL_ADJUSTMENT: { label: "Rapel / Koreksi", tone: "warning" },
+  PAYSLIP: { label: "Slip Gaji", tone: "info" },
+  REPORT: { label: "Laporan", tone: "info" },
 };
 
 const FIELD_LABELS: Record<string, string> = {
@@ -227,6 +254,22 @@ const FIELD_LABELS: Record<string, string> = {
   updated: "Diperbarui",
   skipped: "Dilewati",
   overwrite_existing: "Timpa data lama",
+  period_code: "Kode periode",
+  total_employees: "Total karyawan",
+  total_gross: "Total bruto",
+  total_net: "Total Take Home Pay",
+  total_fixed_wage: "Total upah tetap",
+  component_count: "Jumlah komponen",
+  payslips_published: "Slip gaji diterbitkan",
+  adjustments_closed: "Adjustment diterapkan",
+  payslip_number: "Nomor slip gaji",
+  bank_format: "Format bank",
+  adjustment_type: "Tipe adjustment",
+  amount: "Nominal (Rp)",
+  cap_amount: "Batas atas (Cap)",
+  default_value: "Nilai default",
+  calculation_type: "Tipe kalkulasi",
+  category: "Kategori",
 };
 
 const DATE_FMT = new Intl.DateTimeFormat("id-ID", { day: "2-digit", month: "short", year: "numeric" });

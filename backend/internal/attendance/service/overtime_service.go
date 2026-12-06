@@ -212,10 +212,7 @@ func actualOvertimeMinutes(o *domain.OvertimeRequest, rec *domain.AttendanceReco
 		return 0, false
 	}
 	if o.DayType == domain.DayTypeRestOrHoliday {
-		dur := int(rec.CheckOutAt.Sub(*rec.CheckInAt).Minutes())
-		if dur < 0 {
-			dur = 0
-		}
+		dur := max(int(rec.CheckOutAt.Sub(*rec.CheckInAt).Minutes()), 0)
 		return dur, true
 	}
 	// Pada hari kerja biasa: hitung irisan antara [planned_start_at, planned_end_at] dan [check_in_at, check_out_at].

@@ -10,7 +10,7 @@ import (
 
 func TestRenderLandscapeWithLogoKPIsAndMultiPage(t *testing.T) {
 	rows := make([][]pdfdoc.Cell, 0, 35)
-	for i := 0; i < 35; i++ {
+	for range 35 {
 		rows = append(rows, []pdfdoc.Cell{
 			{Text: "EMP00001", Bold: true},
 			{Text: "Budi Santoso Pratama dengan nama panjang untuk uji pemotongan elipsis"},

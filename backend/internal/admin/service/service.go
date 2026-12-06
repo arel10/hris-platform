@@ -68,8 +68,7 @@ func recordAudit(ctx context.Context, repo domain.Repository, actor uuid.UUID, a
 }
 
 func mapUnknownPermission(err error) error {
-	var up *domain.UnknownPermissionError
-	if errors.As(err, &up) {
+	if up, ok := errors.AsType[*domain.UnknownPermissionError](err); ok {
 		return httpx.Validation(httpx.Detail{Field: "permissions." + up.Code, Issue: "Permission tidak dikenal"})
 	}
 	return err

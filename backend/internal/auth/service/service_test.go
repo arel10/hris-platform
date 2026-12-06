@@ -227,7 +227,7 @@ func TestLoginLockoutAndRefreshReuse(t *testing.T) {
 	}
 
 	// 3. 5x gagal login -> akun dikunci (423 ACCOUNT_LOCKED)
-	for i := 0; i < domain.MaxFailedAttempts; i++ {
+	for range domain.MaxFailedAttempts {
 		if _, _, err := svc.Login(ctx, "user@example.com", "WrongPass!2026"); err == nil {
 			t.Fatal("password salah seharusnya ditolak")
 		}

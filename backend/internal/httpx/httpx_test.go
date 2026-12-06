@@ -38,8 +38,11 @@ func TestRateLimiterEvictsOldestInsteadOfGlobalLockout(t *testing.T) {
 
 	// Simulasi key sangat panjang (normalized ke SHA-256) tidak membengkakkan memori.
 	longKey := strings.Repeat("a", 10000)
-	if !rl.Allow(longKey) || !rl.Allow(longKey) {
-		t.Fatal("2 request pertama harus diizinkan")
+	if !rl.Allow(longKey) {
+		t.Fatal("request pertama harus diizinkan")
+	}
+	if !rl.Allow(longKey) {
+		t.Fatal("request kedua harus diizinkan")
 	}
 	if rl.Allow(longKey) {
 		t.Fatal("request ke-3 harus ditolak")

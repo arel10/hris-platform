@@ -461,10 +461,7 @@ func computeCheckInStatus(checkInLocal time.Time, sched *domain.WorkSchedule, is
 	scheduledStart := time.Date(checkInLocal.Year(), checkInLocal.Month(), checkInLocal.Day(), t.Hour(), t.Minute(), 0, 0, checkInLocal.Location())
 	deadline := scheduledStart.Add(time.Duration(sched.LateToleranceMinutes) * time.Minute)
 	if checkInLocal.After(deadline) {
-		late := int(checkInLocal.Sub(scheduledStart).Minutes())
-		if late < 1 {
-			late = 1
-		}
+		late := max(int(checkInLocal.Sub(scheduledStart).Minutes()), 1)
 		return late, domain.StatusLate
 	}
 	return 0, domain.StatusPresent

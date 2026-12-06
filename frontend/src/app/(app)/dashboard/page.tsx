@@ -1,7 +1,8 @@
 import Link from "next/link";
 import { requireMe } from "@/lib/server";
 import { can, scopeOf } from "@/lib/types";
-import { Avatar, StatCard } from "@/components/ui";
+import { Avatar } from "@/components/ui";
+import { DashboardLivePanel } from "./dashboard-live-panel";
 import {
   IconActivity,
   IconArrowRight,
@@ -45,6 +46,30 @@ export default async function DashboardPage() {
   const pendingCount = me.pending_approvals_count ?? 0;
 
   const quickLinks = [
+    {
+      href: "/payroll",
+      title: "Proses Payroll",
+      desc: "Kelola periode gaji bulanan, kalkulasi batch BPJS/PPh 21, verifikasi Finance, approval Director, dan transfer bank.",
+      tag: "Payroll",
+      icon: IconWallet,
+      show: scopeOf(me, "payroll.read") === "ALL",
+    },
+    {
+      href: "/payroll/payslips",
+      title: scopeOf(me, "payslip.read") === "ALL" ? "Daftar Slip Gaji" : "Slip Gaji Saya",
+      desc: "Lihat rincian pendapatan & potongan serta unduh PDF slip gaji resmi ber-verifikasi SHA-256.",
+      tag: "Payroll",
+      icon: IconFileText,
+      show: can(me, "payslip.read"),
+    },
+    {
+      href: "/reports",
+      title: "Laporan Strategis",
+      desc: "Analisis headcount, komposisi Tetap/PKWT, kontrak berakhir, tren biaya payroll, dan rekap BPJS/PPh 21.",
+      tag: "Laporan",
+      icon: IconActivity,
+      show: can(me, "report.hr") || scopeOf(me, "report.payroll") === "ALL",
+    },
     {
       href: "/approvals",
       title: pendingCount > 0 ? `Approval Inbox (${pendingCount} menunggu)` : "Approval Inbox",
@@ -199,30 +224,8 @@ export default async function DashboardPage() {
         </div>
       </section>
 
-      {/* KPI */}
-      <section className="grid gap-4 sm:grid-cols-3">
-        <StatCard
-          label="Verifikasi dua faktor (2FA)"
-          value={me.totp_enabled ? "Aktif" : "Belum"}
-          hint={me.totp_enabled ? "Authenticator TOTP terhubung ke akun ini." : "Aktifkan untuk perlindungan sesi lebih kuat."}
-          icon={<IconShield size={17} />}
-          tone={me.totp_enabled ? "success" : "warning"}
-        />
-        <StatCard
-          label="Peran aktif"
-          value={me.role.name}
-          hint={me.role.code}
-          icon={<IconKey size={17} />}
-          tone="neutral"
-        />
-        <StatCard
-          label="Izin granular"
-          value={me.permissions.length}
-          hint={`Tersebar di ${byModule.size} modul yang diizinkan.`}
-          icon={<IconCheckCircle size={17} />}
-          tone="brand"
-        />
-      </section>
+      {/* Live Role-Based KPI & Tren */}
+      <DashboardLivePanel />
 
       {/* Quick links */}
       {quickLinks.length > 0 && (

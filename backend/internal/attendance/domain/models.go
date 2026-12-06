@@ -7,6 +7,7 @@ import (
 	_ "image/png"
 	"math"
 	"net/http"
+	"slices"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -373,13 +374,7 @@ func ISOWeekday(w time.Weekday) int16 {
 }
 
 func IsWorkDay(workDays []int16, w time.Weekday) bool {
-	iso := ISOWeekday(w)
-	for _, d := range workDays {
-		if d == iso {
-			return true
-		}
-	}
-	return false
+	return slices.Contains(workDays, ISOWeekday(w))
 }
 
 // DefaultCutoffRange mengembalikan periode cut-off default tgl 21 s.d. tgl 20 yang mencakup `now`.

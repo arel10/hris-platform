@@ -116,13 +116,13 @@ func Load() (*Config, error) {
 	if c.DBMinConns, err = parseInt32Env("DB_MIN_CONNS", 0); err != nil {
 		return nil, err
 	}
-	for _, o := range strings.Split(get("ALLOWED_ORIGINS", c.FrontendURL), ",") {
+	for o := range strings.SplitSeq(get("ALLOWED_ORIGINS", c.FrontendURL), ",") {
 		if o = strings.TrimRight(strings.TrimSpace(o), "/"); o != "" {
 			c.AllowedOrigins = append(c.AllowedOrigins, o)
 		}
 	}
 	// Default trusted proxies: loopback saja (aman untuk BFF lokal; produksi wajib set CIDR eksplisit).
-	for _, raw := range strings.Split(get("TRUSTED_PROXIES", "127.0.0.1/32,::1/128"), ",") {
+	for raw := range strings.SplitSeq(get("TRUSTED_PROXIES", "127.0.0.1/32,::1/128"), ",") {
 		raw = strings.TrimSpace(raw)
 		if raw == "" {
 			continue
@@ -151,7 +151,7 @@ func Load() (*Config, error) {
 		return nil, fmt.Errorf("ENCRYPTION_KEYS wajib diisi (format: 1:<base64 32 byte>)")
 	}
 	c.EncryptionKeys = map[byte][]byte{}
-	for _, part := range strings.Split(keys, ",") {
+	for part := range strings.SplitSeq(keys, ",") {
 		v, b64, ok := strings.Cut(strings.TrimSpace(part), ":")
 		if !ok {
 			return nil, fmt.Errorf("ENCRYPTION_KEYS: format salah")

@@ -420,9 +420,10 @@ func RenderLandscape(rep Report) ([]byte, error) {
 				ph := 4.8
 				py := y + (rowH-ph)/2
 				px := x + 2.0
-				if align == "R" {
+				switch align {
+				case "R":
 					px = x + colWidths[i] - pw - 2.0
-				} else if align == "C" {
+				case "C":
 					px = x + (colWidths[i]-pw)/2
 				}
 				pdf.SetFillColor(pbg[0], pbg[1], pbg[2])

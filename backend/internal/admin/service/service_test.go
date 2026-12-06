@@ -187,7 +187,6 @@ func (a *fakeActivation) SendActivationEmail(email, _, _ string) error {
 	a.sentTo = append(a.sentTo, email)
 	return nil
 }
-
 func expectAPIStatus(t *testing.T, err error, status int, code string) {
 	t.Helper()
 	var ae *httpx.APIError
@@ -198,7 +197,6 @@ func expectAPIStatus(t *testing.T, err error, status int, code string) {
 		t.Fatalf("dapat %d/%s, diharapkan %d/%s", ae.Status, ae.Code, status, code)
 	}
 }
-
 func TestRoleBusinessRules(t *testing.T) {
 	ctx := context.Background()
 	actor := uuid.New()
@@ -234,7 +232,6 @@ func TestRoleBusinessRules(t *testing.T) {
 	})
 	expectAPIStatus(t, err, http.StatusBadRequest, "VALIDATION_ERROR")
 }
-
 func TestUserBusinessRules(t *testing.T) {
 	ctx := context.Background()
 	actor := uuid.New()

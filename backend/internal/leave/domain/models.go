@@ -8,6 +8,7 @@ import (
 	"math"
 	"net/http"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -444,13 +445,7 @@ func IsWorkDay(workDays []int16, wd time.Weekday) bool {
 	if len(workDays) == 0 {
 		workDays = []int16{1, 2, 3, 4, 5}
 	}
-	iso := ISOWeekday(wd)
-	for _, d := range workDays {
-		if d == iso {
-			return true
-		}
-	}
-	return false
+	return slices.Contains(workDays, ISOWeekday(wd))
 }
 
 // CalculateLeaveDays menghitung durasi cuti (hari kerja atau kalender) serta daftar tanggal YYYY-MM-DD

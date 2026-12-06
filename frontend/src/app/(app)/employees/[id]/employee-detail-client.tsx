@@ -33,6 +33,8 @@ interface Props {
   canStatus: boolean;
   canReadBankTax: boolean;
   canUpdateBankTax: boolean;
+  canReadSalary: boolean;
+  canManageSalary: boolean;
   canReadDocs: boolean;
   canManageDocs: boolean;
 }
@@ -49,6 +51,8 @@ export function EmployeeDetailClient({
   canStatus,
   canReadBankTax,
   canUpdateBankTax,
+  canReadSalary,
+  canManageSalary,
   canReadDocs,
   canManageDocs,
 }: Props) {
@@ -317,7 +321,12 @@ export function EmployeeDetailClient({
         <EmploymentsTab employeeId={emp.id} canManage={updateScope === "ALL"} onChanged={load} />
       )}
       {tab === "bank_tax" && canReadBankTax && (
-        <BankTaxTab employeeId={emp.id} canUpdate={canUpdateBankTax} />
+        <BankTaxTab
+          employeeId={emp.id}
+          canUpdate={canUpdateBankTax}
+          canReadSalary={canReadSalary}
+          canManageSalary={canManageSalary}
+        />
       )}
       {tab === "documents" && canReadDocs && (
         <DocumentsTab employeeId={emp.id} canManage={canManageDocs} />

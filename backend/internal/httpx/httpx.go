@@ -11,6 +11,7 @@ import (
 	"net"
 	"net/http"
 	"net/netip"
+	"slices"
 	"strings"
 )
 
@@ -108,8 +109,7 @@ func DecodeJSON(r *http.Request, dst any) error {
 	dec := json.NewDecoder(r.Body)
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(dst); err != nil {
-		var maxErr *http.MaxBytesError
-		if errors.As(err, &maxErr) {
+		if _, ok := errors.AsType[*http.MaxBytesError](err); ok {
 			return NewError(http.StatusRequestEntityTooLarge, "PAYLOAD_TOO_LARGE", "Ukuran permintaan melebihi batas maksimal 1 MB.")
 		}
 		return Validation(Detail{Field: "body", Issue: "JSON tidak valid"})
@@ -168,8 +168,8 @@ func ClientIPWithProxies(r *http.Request, trusted []netip.Prefix) string {
 		return peer.String()
 	}
 	parts := strings.Split(xff, ",")
-	for i := len(parts) - 1; i >= 0; i-- {
-		cand, perr := netip.ParseAddr(strings.TrimSpace(parts[i]))
+	for _, part := range slices.Backward(parts) {
+		cand, perr := netip.ParseAddr(strings.TrimSpace(part))
 		if perr != nil {
 			// Entri XFF tidak valid dari sisi luar: hentikan di peer terakhir yang terpercaya.
 			return peer.String()

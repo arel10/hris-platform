@@ -219,7 +219,7 @@ func TestPhase0DoD(t *testing.T) {
 
 	// 9. lockout setelah 5 kali gagal
 	l := newClient(t, ts.URL)
-	for i := 0; i < 5; i++ {
+	for range 5 {
 		l.do("POST", "/auth/login", `{"email":"hr@example.com","password":"Wrong-password1"}`).expect(t, 401)
 	}
 	l.do("POST", "/auth/login", `{"email":"hr@example.com","password":"HrPassw0rd!x"}`).expect(t, 423)
@@ -311,7 +311,7 @@ func (r *result) expect(t *testing.T, status int) {
 
 func (r *result) get(path string) any {
 	var cur any = r.body
-	for _, p := range strings.Split(path, ".") {
+	for p := range strings.SplitSeq(path, ".") {
 		m, ok := cur.(map[string]any)
 		if !ok {
 			return nil

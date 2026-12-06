@@ -1,16 +1,20 @@
 "use client";
 
+import Link from "next/link";
 import { useEffect, useState } from "react";
 import { api, ApiError } from "@/lib/api";
 import { FormError } from "@/components/auth-shell";
 import { Modal } from "@/components/modal";
 import { Alert, EmptyState, InfoField, SectionHeading } from "@/components/ui";
-import { IconEye, IconEyeOff, IconLock, IconPencil, IconWallet } from "@/components/icons";
+import { IconArrowRight, IconEye, IconEyeOff, IconLock, IconPencil, IconWallet } from "@/components/icons";
 import type { BankTax } from "@/lib/types";
+import { CATEGORY_LABEL, formatIDR, type EmployeeStructureResponse } from "@/lib/payroll-types";
 
 interface Props {
   employeeId: string;
   canUpdate: boolean;
+  canReadSalary?: boolean;
+  canManageSalary?: boolean;
 }
 
 const PTKP_OPTIONS = ["TK/0", "TK/1", "TK/2", "TK/3", "K/0", "K/1", "K/2", "K/3", "HB/0", "HB/1", "HB/2", "HB/3"];
@@ -34,8 +38,9 @@ const EMPTY_FORM = {
   bpjs_ketenagakerjaan_no: "",
 };
 
-export function BankTaxTab({ employeeId, canUpdate }: Props) {
+export function BankTaxTab({ employeeId, canUpdate, canReadSalary = false, canManageSalary = false }: Props) {
   const [data, setData] = useState<BankTax | null>(null);
+  const [salary, setSalary] = useState<EmployeeStructureResponse | null>(null);
   const [loading, setLoading] = useState(true);
   const [reveal, setReveal] = useState(false);
   const [editing, setEditing] = useState(false);
@@ -61,8 +66,13 @@ export function BankTaxTab({ employeeId, canUpdate }: Props) {
       .finally(() => {
         if (!ctrl.signal.aborted) setLoading(false);
       });
+    if (canReadSalary) {
+      api<EmployeeStructureResponse>(`/payroll/employees/${employeeId}/structure`, { signal: ctrl.signal })
+        .then((res) => setSalary(res.data))
+        .catch(() => {});
+    }
     return () => ctrl.abort();
-  }, [employeeId]);
+  }, [employeeId, canReadSalary]);
 
   function startEdit() {
     setForm(
@@ -214,6 +224,47 @@ export function BankTaxTab({ employeeId, canUpdate }: Props) {
             }
           />
         </div>
+      )}
+
+      {canReadSalary && (
+        <section className="card p-5 sm:p-6">
+          <div className="flex flex-wrap items-center justify-between gap-3 border-b border-line pb-4">
+            <div>
+              <h3 className="text-[15px] font-semibold text-ink">Struktur Gaji Aktif</h3>
+              <p className="text-xs text-muted">
+                Total upah tetap dasar lembur PP 35/2021 &amp; BPJS:{" "}
+                <span className="font-mono font-semibold text-ink">
+                  {formatIDR(salary?.total_fixed_wage ?? 0)}
+                </span>
+              </p>
+            </div>
+            {canManageSalary && (
+              <Link href="/payroll/components?tab=structures" className="btn-secondary btn-sm">
+                Atur Struktur Gaji
+                <IconArrowRight size={13} />
+              </Link>
+            )}
+          </div>
+          {!salary || salary.active.length === 0 ? (
+            <p className="mt-4 text-xs text-muted">Belum ada komponen gaji aktif yang ditetapkan untuk karyawan ini.</p>
+          ) : (
+            <ul className="mt-3 divide-y divide-line">
+              {salary.active.map((it) => (
+                <li key={it.id} className="flex items-center justify-between gap-3 py-2.5 text-[13px]">
+                  <div>
+                    <p className="font-medium text-ink">{it.component_name}</p>
+                    <p className="text-[11px] text-muted">
+                      {CATEGORY_LABEL[it.category]} · Efektif {it.effective_start_date}
+                    </p>
+                  </div>
+                  <span className="font-mono font-semibold tabular-nums text-ink">
+                    {formatIDR(it.amount_or_rate)}
+                  </span>
+                </li>
+              ))}
+            </ul>
+          )}
+        </section>
       )}
 
       <Modal

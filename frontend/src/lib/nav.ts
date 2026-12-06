@@ -8,6 +8,8 @@ export interface NavItem {
   permission?: string;
   /** cukup memiliki salah satu permission di daftar ini */
   anyPermissions?: string[];
+  /** bila true, permission wajib memiliki scope ALL */
+  requireAllScope?: boolean;
   group: string;
   icon: IconName;
   badge?: number;
@@ -88,6 +90,35 @@ export const NAV_ITEMS: NavItem[] = [
     group: "Cuti & Approval",
     icon: "sliders",
   },
+  {
+    href: "/payroll",
+    label: "Proses Payroll",
+    permission: "payroll.read",
+    requireAllScope: true,
+    group: "Penggajian",
+    icon: "wallet",
+  },
+  {
+    href: "/payroll/payslips",
+    label: "Slip Gaji",
+    permission: "payslip.read",
+    group: "Penggajian",
+    icon: "fileText",
+  },
+  {
+    href: "/payroll/components",
+    label: "Komponen & Gaji",
+    anyPermissions: ["payroll.config", "payroll.manage", "payroll.read"],
+    group: "Penggajian",
+    icon: "sliders",
+  },
+  {
+    href: "/reports",
+    label: "Laporan Strategis",
+    anyPermissions: ["report.hr", "report.payroll"],
+    group: "Laporan",
+    icon: "activity",
+  },
   { href: "/admin/users", label: "Pengguna", permission: "system.manage", group: "Administrasi", icon: "key" },
   { href: "/admin/roles", label: "Role & Akses", permission: "system.manage", group: "Administrasi", icon: "shield" },
   { href: "/admin/audit-logs", label: "Audit Log", permission: "audit.read", group: "Administrasi", icon: "scroll" },
@@ -105,7 +136,9 @@ export function visibleNav(
     if (n.anyPermissions && n.anyPermissions.length > 0) {
       return n.anyPermissions.some((code) => byCode.has(code));
     }
-    return !n.permission || byCode.has(n.permission);
+    if (!n.permission) return true;
+    if (n.requireAllScope) return byCode.get(n.permission) === "ALL";
+    return byCode.has(n.permission);
   }).map((item) => {
     if (item.href === "/approvals" && opts?.pendingApprovalsCount && opts.pendingApprovalsCount > 0) {
       return { ...item, badge: opts.pendingApprovalsCount };

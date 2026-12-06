@@ -236,8 +236,7 @@ func (s *Service) Import(ctx context.Context, actor Actor, data io.Reader, dryRu
 			}
 		}
 		if err := in.Validate(); err != nil {
-			var ae *httpx.APIError
-			if errors.As(err, &ae) {
+			if ae, ok := errors.AsType[*httpx.APIError](err); ok {
 				for _, d := range ae.Details {
 					addErr(d.Field, d.Issue)
 				}
@@ -451,9 +450,7 @@ func (s *Service) Import(ctx context.Context, actor Actor, data io.Reader, dryRu
 		parentCtx = context.Background()
 	}
 	bg, cancel := context.WithTimeout(parentCtx, 15*time.Minute)
-	s.bgWG.Add(1)
-	go func() {
-		defer s.bgWG.Done()
+	s.bgWG.Go(func() {
 		defer cancel()
 		jobs := make(chan target)
 		const workers = 4
@@ -461,9 +458,7 @@ func (s *Service) Import(ctx context.Context, actor Actor, data io.Reader, dryRu
 		var mu sync.Mutex
 		var wg sync.WaitGroup
 		for range min(workers, len(targets)) {
-			wg.Add(1)
-			go func() {
-				defer wg.Done()
+			wg.Go(func() {
 				for t := range jobs {
 					if bg.Err() != nil {
 						return
@@ -474,7 +469,7 @@ func (s *Service) Import(ctx context.Context, actor Actor, data io.Reader, dryRu
 						mu.Unlock()
 					}
 				}
-			}()
+			})
 		}
 	sendLoop:
 		for _, t := range targets {
@@ -487,7 +482,7 @@ func (s *Service) Import(ctx context.Context, actor Actor, data io.Reader, dryRu
 		close(jobs)
 		wg.Wait()
 		slog.Info("email aktivasi import selesai", "total", len(targets), "gagal", failed, "canceled", bg.Err() != nil)
-	}()
+	})
 	return res, nil
 }
 
