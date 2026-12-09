@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"net/http"
 	"strings"
+	"sync"
 	"time"
 	_ "time/tzdata"
 
@@ -19,7 +20,21 @@ import (
 	"hris/internal/storage"
 )
 
-const incompleteJobLockID int64 = 727274201
+const (
+	incompleteJobLockID int64 = 727274201
+	refCacheTTL               = 30 * time.Second
+)
+
+type cachedSchedule struct {
+	sched     *domain.WorkSchedule
+	none      bool
+	expiresAt time.Time
+}
+
+type cachedHoliday struct {
+	holiday   *domain.Holiday
+	expiresAt time.Time
+}
 
 type Service struct {
 	repo           domain.Repository
@@ -31,6 +46,9 @@ type Service struct {
 	httpClient     *http.Client
 	now            domain.Clock
 	exportSem      chan struct{}
+	cacheMu        sync.RWMutex
+	schedCache     *cachedSchedule
+	holidayCache   map[string]cachedHoliday
 }
 
 func New(repo domain.Repository, selfieStore, docStore storage.ObjectStore, clock domain.Clock) *Service {
@@ -57,7 +75,90 @@ func NewWithNotifier(repo domain.Repository, selfieStore, docStore storage.Objec
 		httpClient:     &http.Client{Timeout: 20 * time.Second},
 		now:            clock,
 		exportSem:      make(chan struct{}, 4),
+		holidayCache:   map[string]cachedHoliday{},
 	}
+}
+
+func (s *Service) invalidateScheduleCache() {
+	s.cacheMu.Lock()
+	s.schedCache = nil
+	s.cacheMu.Unlock()
+}
+
+func (s *Service) invalidateHolidayCache() {
+	s.cacheMu.Lock()
+	clear(s.holidayCache)
+	s.cacheMu.Unlock()
+}
+
+func (s *Service) getDefaultScheduleCached(ctx context.Context) (*domain.WorkSchedule, error) {
+	now := time.Now()
+	s.cacheMu.RLock()
+	if c := s.schedCache; c != nil && now.Before(c.expiresAt) {
+		var cp *domain.WorkSchedule
+		if c.sched != nil {
+			v := *c.sched
+			cp = &v
+		}
+		none := c.none
+		s.cacheMu.RUnlock()
+		if none {
+			return nil, domain.ErrNoDefaultSchedule
+		}
+		return cp, nil
+	}
+	s.cacheMu.RUnlock()
+
+	sched, err := s.repo.GetDefaultSchedule(ctx)
+	if err != nil {
+		if errors.Is(err, domain.ErrNoDefaultSchedule) {
+			s.cacheMu.Lock()
+			s.schedCache = &cachedSchedule{none: true, expiresAt: now.Add(refCacheTTL)}
+			s.cacheMu.Unlock()
+		}
+		return nil, err
+	}
+	var stored *domain.WorkSchedule
+	if sched != nil {
+		v := *sched
+		stored = &v
+	}
+	s.cacheMu.Lock()
+	s.schedCache = &cachedSchedule{sched: stored, expiresAt: now.Add(refCacheTTL)}
+	s.cacheMu.Unlock()
+	return sched, nil
+}
+
+func (s *Service) getHolidayByDateCached(ctx context.Context, dateStr string) (*domain.Holiday, error) {
+	now := time.Now()
+	s.cacheMu.RLock()
+	if c, ok := s.holidayCache[dateStr]; ok && now.Before(c.expiresAt) {
+		var cp *domain.Holiday
+		if c.holiday != nil {
+			v := *c.holiday
+			cp = &v
+		}
+		s.cacheMu.RUnlock()
+		return cp, nil
+	}
+	s.cacheMu.RUnlock()
+
+	hol, err := s.repo.GetHolidayByDate(ctx, dateStr)
+	if err != nil && !errors.Is(err, domain.ErrNotFound) {
+		return nil, err
+	}
+	var stored *domain.Holiday
+	if hol != nil {
+		v := *hol
+		stored = &v
+	}
+	s.cacheMu.Lock()
+	if len(s.holidayCache) >= 64 {
+		clear(s.holidayCache)
+	}
+	s.holidayCache[dateStr] = cachedHoliday{holiday: stored, expiresAt: now.Add(refCacheTTL)}
+	s.cacheMu.Unlock()
+	return hol, nil
 }
 
 // SetHolidayFeed memungkinkan override sumber ICS & HTTP client untuk pengujian offline.
@@ -112,6 +213,9 @@ func (s *Service) CreateSchedule(ctx context.Context, actor uuid.UUID, in domain
 			NewValues: map[string]any{"name": created.Name, "start_time": created.StartTime, "end_time": created.EndTime, "is_default": created.IsDefault},
 		})
 	})
+	if err == nil {
+		s.invalidateScheduleCache()
+	}
 	return created, err
 }
 
@@ -142,6 +246,9 @@ func (s *Service) UpdateSchedule(ctx context.Context, actor, id uuid.UUID, in do
 			NewValues: map[string]any{"name": updated.Name, "start_time": updated.StartTime, "end_time": updated.EndTime, "late_tolerance_minutes": updated.LateToleranceMinutes, "is_default": updated.IsDefault},
 		})
 	})
+	if err == nil {
+		s.invalidateScheduleCache()
+	}
 	return updated, err
 }
 
@@ -166,11 +273,14 @@ func (s *Service) CreateHoliday(ctx context.Context, actor uuid.UUID, in domain.
 			NewValues: map[string]any{"holiday_date": created.HolidayDate, "name": created.Name, "holiday_type": created.HolidayType, "deducts_annual_leave": created.DeductsAnnualLeave},
 		})
 	})
+	if err == nil {
+		s.invalidateHolidayCache()
+	}
 	return created, err
 }
 
 func (s *Service) DeleteHoliday(ctx context.Context, actor, id uuid.UUID) error {
-	return s.repo.WithTx(ctx, func(tx domain.Repository) error {
+	err := s.repo.WithTx(ctx, func(tx domain.Repository) error {
 		deleted, err := tx.DeleteHoliday(ctx, id)
 		if err != nil {
 			return mapRepoErr(err, "")
@@ -181,6 +291,10 @@ func (s *Service) DeleteHoliday(ctx context.Context, actor, id uuid.UUID) error 
 			OldValues: map[string]any{"holiday_date": deleted.HolidayDate, "name": deleted.Name},
 		})
 	})
+	if err == nil {
+		s.invalidateHolidayCache()
+	}
+	return err
 }
 
 // SyncHolidaysFromGoogle mengambil kalender hari libur nasional & cuti bersama Indonesia dari feed publik Google Calendar (.ics)
@@ -269,6 +383,7 @@ func (s *Service) SyncHolidaysFromGoogle(ctx context.Context, actor uuid.UUID, i
 	if err != nil {
 		return nil, err
 	}
+	s.invalidateHolidayCache()
 
 	holidays, err := s.repo.ListHolidays(ctx, year)
 	if err != nil {

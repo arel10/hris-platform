@@ -12,6 +12,7 @@ import (
 
 	"github.com/minio/minio-go/v7"
 	"github.com/minio/minio-go/v7/pkg/credentials"
+	"github.com/minio/minio-go/v7/pkg/encrypt"
 )
 
 // ErrNotConfigured dikembalikan saat object storage belum dikonfigurasi/terjangkau.
@@ -24,21 +25,28 @@ type ObjectStore interface {
 	Delete(ctx context.Context, key string) error
 }
 
+// HealthChecker adalah antarmuka opsional bagi implementasi ObjectStore yang mendukung pengecekan kesiapan.
+type HealthChecker interface {
+	HealthCheck(ctx context.Context) error
+}
+
 type Config struct {
-	Endpoint       string
-	PublicEndpoint string // opsional: host publik untuk tanda tangan Pre-signed URL bila berbeda dari Endpoint internal Docker
-	AccessKey      string
-	SecretKey      string
-	UseSSL         bool
-	PublicUseSSL   bool
-	Bucket         string
-	Region         string
+	Endpoint             string
+	PublicEndpoint       string // opsional: host publik untuk tanda tangan Pre-signed URL bila berbeda dari Endpoint internal Docker
+	AccessKey            string
+	SecretKey            string
+	UseSSL               bool
+	PublicUseSSL         bool
+	Bucket               string
+	ServerSideEncryption string // "" atau "AES256"
+	Region               string
 }
 
 type MinIO struct {
 	client  *minio.Client
 	presign *minio.Client
 	bucket  string
+	sse     string
 }
 
 func NewMinIO(cfg Config) (*MinIO, error) {
@@ -72,13 +80,28 @@ func NewMinIO(cfg Config) (*MinIO, error) {
 		}
 		presign = p
 	}
-	return &MinIO{client: cli, presign: presign, bucket: cfg.Bucket}, nil
+	return &MinIO{client: cli, presign: presign, bucket: cfg.Bucket, sse: strings.ToUpper(strings.TrimSpace(cfg.ServerSideEncryption))}, nil
 }
 
 func (m *MinIO) Put(ctx context.Context, key string, data []byte, contentType string) error {
-	_, err := m.client.PutObject(ctx, m.bucket, key, bytes.NewReader(data), int64(len(data)),
-		minio.PutObjectOptions{ContentType: contentType})
+	opts := minio.PutObjectOptions{ContentType: contentType}
+	if m.sse == "AES256" {
+		opts.ServerSideEncryption = encrypt.NewSSE()
+	}
+	_, err := m.client.PutObject(ctx, m.bucket, key, bytes.NewReader(data), int64(len(data)), opts)
 	return err
+}
+
+// HealthCheck memverifikasi konektivitas ke S3/MinIO serta keberadaan bucket target.
+func (m *MinIO) HealthCheck(ctx context.Context) error {
+	exists, err := m.client.BucketExists(ctx, m.bucket)
+	if err != nil {
+		return err
+	}
+	if !exists {
+		return errors.New("bucket object storage tidak ditemukan: " + m.bucket)
+	}
+	return nil
 }
 
 // PresignGet membuat URL unduh sementara (3-5 menit); nama file dipaksa lewat Content-Disposition RFC 5987.

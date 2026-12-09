@@ -28,14 +28,20 @@ type Actor struct {
 }
 
 type Service struct {
-	repo       domain.Repository
-	cipher     *security.Cipher
-	store      storage.ObjectStore
-	activation domain.ActivationSender
-	bgCtx      context.Context
-	bgCancel   context.CancelFunc
-	bgWG       sync.WaitGroup
-	exportSem  chan struct{}
+	repo        domain.Repository
+	cipher      *security.Cipher
+	store       storage.ObjectStore
+	selfieStore storage.ObjectStore
+	activation  domain.ActivationSender
+	bgCtx       context.Context
+	bgCancel    context.CancelFunc
+	bgWG        sync.WaitGroup
+	exportSem   chan struct{}
+}
+
+// SetSelfieStore menyuntikkan bucket selfie terpisah untuk pembersihan objek S3 saat anonimisasi UU PDP.
+func (s *Service) SetSelfieStore(st storage.ObjectStore) {
+	s.selfieStore = st
 }
 
 func New(repo domain.Repository, c *security.Cipher, store storage.ObjectStore, act domain.ActivationSender) *Service {

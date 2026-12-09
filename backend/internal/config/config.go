@@ -53,6 +53,8 @@ type Config struct {
 	S3PublicUseSSL   bool
 	S3Bucket         string
 	S3BucketSelfies  string
+	S3BucketPayslips string
+	S3SSE            string // "" atau "AES256" (SSE-S3 untuk object storage yang mendukung)
 	S3Region         string
 }
 
@@ -76,6 +78,14 @@ func Load() (*Config, error) {
 	if env == "production" {
 		defaultTLSMode = "required"
 	}
+	defaultS3Endpoint := "localhost:9000"
+	if env == "production" {
+		defaultS3Endpoint = ""
+	}
+	s3Endpoint := defaultS3Endpoint
+	if v, ok := os.LookupEnv("S3_ENDPOINT"); ok {
+		s3Endpoint = strings.TrimSpace(v)
+	}
 	c := &Config{
 		Env:                  env,
 		HTTPAddr:             get("HTTP_ADDR", ":8080"),
@@ -92,13 +102,23 @@ func Load() (*Config, error) {
 		BootstrapName:        get("BOOTSTRAP_ADMIN_NAME", "Super Admin"),
 		PrivacyNoticeVersion: get("PRIVACY_NOTICE_VERSION", "2026-01"),
 		TOTPIssuer:           get("TOTP_ISSUER", "HRIS"),
-		S3Endpoint:           get("S3_ENDPOINT", "localhost:9000"),
+		S3Endpoint:           s3Endpoint,
 		S3PublicEndpoint:     get("S3_PUBLIC_ENDPOINT", ""),
 		S3AccessKey:          get("S3_ACCESS_KEY", get("MINIO_ROOT_USER", "")),
 		S3SecretKey:          get("S3_SECRET_KEY", get("MINIO_ROOT_PASSWORD", "")),
 		S3Bucket:             get("S3_BUCKET_DOCUMENTS", "hris-documents"),
 		S3BucketSelfies:      get("S3_BUCKET_SELFIES", "hris-selfies"),
+		S3BucketPayslips:     get("S3_BUCKET_PAYSLIPS", ""),
+		S3SSE:                strings.ToUpper(strings.TrimSpace(get("S3_SSE", ""))),
 		S3Region:             get("S3_REGION", "us-east-1"),
+	}
+	if c.S3BucketPayslips == "" {
+		c.S3BucketPayslips = c.S3Bucket
+	}
+	switch c.S3SSE {
+	case "", "AES256":
+	default:
+		return nil, fmt.Errorf("S3_SSE tidak valid: %s (gunakan kosong atau AES256)", c.S3SSE)
 	}
 	var err error
 	if c.S3UseSSL, err = parseBoolEnv("S3_USE_SSL", false); err != nil {
@@ -180,14 +200,14 @@ func Load() (*Config, error) {
 		c.BlindIndexKey = raw
 	}
 	if c.Env == "production" {
-		if err := validateProduction(c, secret, keys); err != nil {
+		if err := validateProduction(c, secret, keys, get("BLIND_INDEX_KEY", "")); err != nil {
 			return nil, err
 		}
 	}
 	return c, nil
 }
 
-func validateProduction(c *Config, jwtSecret, encKeys string) error {
+func validateProduction(c *Config, jwtSecret, encKeys, blindKeyRaw string) error {
 	if !c.CookieSecure {
 		return fmt.Errorf("COOKIE_SECURE wajib true pada production")
 	}
@@ -205,11 +225,17 @@ func validateProduction(c *Config, jwtSecret, encKeys string) error {
 			return fmt.Errorf("ALLOWED_ORIGINS wajib menggunakan https:// pada production (%s)", o)
 		}
 	}
+	if len(c.BlindIndexKey) != 32 {
+		return fmt.Errorf("BLIND_INDEX_KEY wajib diisi (base64 32 byte terpisah dari ENCRYPTION_KEYS) pada production")
+	}
+	if len(c.TrustedProxies) == 0 {
+		return fmt.Errorf("TRUSTED_PROXIES wajib diisi pada production")
+	}
 	if c.S3Endpoint != "" && (!c.S3UseSSL || !c.S3PublicUseSSL) {
 		return fmt.Errorf("S3_USE_SSL dan S3_PUBLIC_USE_SSL wajib true pada production")
 	}
 	for _, bad := range devPlaceholderSecrets {
-		if strings.Contains(jwtSecret, bad) || strings.Contains(encKeys, bad) || strings.Contains(c.BootstrapPassword, bad) {
+		if strings.Contains(jwtSecret, bad) || strings.Contains(encKeys, bad) || strings.Contains(blindKeyRaw, bad) || strings.Contains(c.BootstrapPassword, bad) {
 			return fmt.Errorf("secret placeholder dari .env.example tidak boleh digunakan pada production")
 		}
 	}

@@ -23,6 +23,7 @@ export default async function EmployeeDetailPage({
         canManageSalary={scopeOf(me, "payroll.manage") === "ALL"}
         canReadDocs={can(me, "employee.document.read")}
         canManageDocs={scopeOf(me, "employee.document.manage") === "ALL"}
+        canSystemManage={scopeOf(me, "system.manage") === "ALL"}
       />
     </Suspense>
   );

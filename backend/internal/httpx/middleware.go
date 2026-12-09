@@ -70,6 +70,7 @@ func RequestContextWithProxies(trusted []netip.Prefix) Middleware {
 }
 
 // AccessLog mencatat metrik request HTTP terstruktur tanpa menyertakan query sensitif.
+// Request yang melampaui ambang SLA 500 ms (SRS NFR-001) ditandai dengan level WARN.
 func AccessLog() Middleware {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -77,12 +78,24 @@ func AccessLog() Middleware {
 			sw := &statusWriter{ResponseWriter: w, status: http.StatusOK}
 			next.ServeHTTP(sw, r)
 			ri := InfoFrom(r.Context())
+			durMs := time.Since(start).Milliseconds()
+			if durMs >= 500 {
+				slog.Warn("http_slow_request",
+					"request_id", ri.RequestID,
+					"method", r.Method,
+					"path", r.URL.Path,
+					"status", sw.status,
+					"duration_ms", durMs,
+					"ip", ri.IP,
+				)
+				return
+			}
 			slog.Info("http_request",
 				"request_id", ri.RequestID,
 				"method", r.Method,
 				"path", r.URL.Path,
 				"status", sw.status,
-				"duration_ms", time.Since(start).Milliseconds(),
+				"duration_ms", durMs,
 				"ip", ri.IP,
 			)
 		})

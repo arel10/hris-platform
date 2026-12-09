@@ -1,10 +1,20 @@
 import type { NextConfig } from "next";
 
 const backend = process.env.BACKEND_URL ?? "http://localhost:8080";
+const s3Origin = (process.env.NEXT_PUBLIC_S3_ORIGIN ?? "").trim().replace(/\/+$/, "");
 
 const isProd = process.env.NODE_ENV === "production";
 
+const imgSources = [
+  "'self'",
+  "data:",
+  "blob:",
+  "https://server.arcgisonline.com",
+  ...(s3Origin.startsWith("https://") || (!isProd && s3Origin.startsWith("http://")) ? [s3Origin] : []),
+].join(" ");
+
 const nextConfig: NextConfig = {
+  output: "standalone",
   poweredByHeader: false,
   // BFF: browser hanya berbicara ke origin frontend; cookie HttpOnly diteruskan ke API Go.
   async rewrites() {
@@ -22,7 +32,7 @@ const nextConfig: NextConfig = {
           "default-src 'self'",
           "script-src 'self' 'unsafe-inline'" + (isProd ? "" : " 'unsafe-eval'"),
           "style-src 'self' 'unsafe-inline'",
-          "img-src 'self' data: https://server.arcgisonline.com",
+          `img-src ${imgSources}`,
           "connect-src 'self' https://nominatim.openstreetmap.org",
           "object-src 'none'",
           "frame-ancestors 'none'",

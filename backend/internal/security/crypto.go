@@ -80,6 +80,43 @@ func (c *Cipher) BlindIndex(value string) string {
 	return hex.EncodeToString(mac.Sum(nil))
 }
 
+// CurrentVersion mengembalikan versi kunci enkripsi yang sedang aktif untuk penulisan baru.
+func (c *Cipher) CurrentVersion() byte { return c.current }
+
+// KeyVersion mengekstrak byte versi kunci dari ciphertext yang sudah terenkripsi.
+func KeyVersion(data []byte) (byte, error) {
+	if len(data) < 1 || data[0] == 0 {
+		return 0, errors.New("ciphertext tidak valid")
+	}
+	return data[0], nil
+}
+
+// NeedsRotation bernilai true bila ciphertext non-kosong masih memakai versi kunci selain versi aktif.
+func (c *Cipher) NeedsRotation(data []byte) bool {
+	return len(data) > 0 && data[0] != c.current
+}
+
+// Rotate mendekripsi ciphertext versi lama dan mengenkripsi ulang dengan versi kunci aktif serta AAD yang sama.
+// Mengembalikan (data, false, nil) tanpa perubahan jika data kosong atau sudah memakai versi terbaru.
+func (c *Cipher) Rotate(data, aad []byte) ([]byte, bool, error) {
+	if !c.NeedsRotation(data) {
+		return data, false, nil
+	}
+	plain, err := c.Decrypt(data, aad)
+	if err != nil {
+		return nil, false, err
+	}
+	reenc, err := c.Encrypt(plain, aad)
+	if err != nil {
+		return nil, false, err
+	}
+	verify, err := c.Decrypt(reenc, aad)
+	if err != nil || string(verify) != string(plain) {
+		return nil, false, errors.New("verifikasi dekripsi pasca-rotasi gagal")
+	}
+	return reenc, true, nil
+}
+
 // Encrypt menerima additional data (misal ID entitas) agar ciphertext terikat ke konteksnya.
 func (c *Cipher) Encrypt(plaintext, aad []byte) ([]byte, error) {
 	gcm := c.keys[c.current]

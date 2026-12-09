@@ -65,6 +65,7 @@ const CRUMB_LABELS: Record<string, string> = {
   users: "Pengguna",
   roles: "Role & Akses",
   "audit-logs": "Audit Log",
+  system: "Status Sistem",
 };
 
 const PATH_CRUMB_LABELS: Record<string, string> = {

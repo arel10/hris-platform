@@ -29,12 +29,12 @@ func (s *Service) Today(ctx context.Context, actorUserID uuid.UUID) (*domain.Tod
 	now := s.now().In(loc)
 	todayStr := now.Format("2006-01-02")
 
-	sched, err := s.repo.GetDefaultSchedule(ctx)
+	sched, err := s.getDefaultScheduleCached(ctx)
 	if err != nil && !errors.Is(err, domain.ErrNoDefaultSchedule) {
 		return nil, err
 	}
-	holiday, err := s.repo.GetHolidayByDate(ctx, todayStr)
-	if err != nil && !errors.Is(err, domain.ErrNotFound) {
+	holiday, err := s.getHolidayByDateCached(ctx, todayStr)
+	if err != nil {
 		return nil, err
 	}
 	rec, err := s.repo.GetRecordByEmployeeDate(ctx, emp.EmployeeID, todayStr)
@@ -109,12 +109,12 @@ func (s *Service) CheckIn(ctx context.Context, actorUserID uuid.UUID, in domain.
 		return nil, err
 	}
 
-	sched, err := s.repo.GetDefaultSchedule(ctx)
+	sched, err := s.getDefaultScheduleCached(ctx)
 	if err != nil && !errors.Is(err, domain.ErrNoDefaultSchedule) {
 		return nil, err
 	}
-	holiday, err := s.repo.GetHolidayByDate(ctx, todayStr)
-	if err != nil && !errors.Is(err, domain.ErrNotFound) {
+	holiday, err := s.getHolidayByDateCached(ctx, todayStr)
+	if err != nil {
 		return nil, err
 	}
 

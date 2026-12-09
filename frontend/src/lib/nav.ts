@@ -124,6 +124,7 @@ export const NAV_ITEMS: NavItem[] = [
   { href: "/admin/users", label: "Pengguna", permission: "system.manage", group: "Administrasi", icon: "key" },
   { href: "/admin/roles", label: "Role & Akses", permission: "system.manage", group: "Administrasi", icon: "shield" },
   { href: "/admin/audit-logs", label: "Audit Log", permission: "audit.read", group: "Administrasi", icon: "scroll" },
+  { href: "/admin/system", label: "Status Sistem", permission: "system.manage", group: "Administrasi", icon: "activity" },
 ];
 
 export function visibleNav(

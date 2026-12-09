@@ -65,14 +65,16 @@ func NewWithOptions(cfg *config.Config, pool *pgxpool.Pool, opts Options) (*App,
 
 	objStore := opts.ObjectStore
 	selfieStore := opts.ObjectStore
+	payslipStore := opts.ObjectStore
 	if objStore == nil {
 		objStore = storage.Unavailable{}
 		selfieStore = storage.Unavailable{}
+		payslipStore = storage.Unavailable{}
 		if m, err := storage.NewMinIO(storage.Config{
 			Endpoint: cfg.S3Endpoint, PublicEndpoint: cfg.S3PublicEndpoint,
 			AccessKey: cfg.S3AccessKey, SecretKey: cfg.S3SecretKey,
 			UseSSL: cfg.S3UseSSL, PublicUseSSL: cfg.S3PublicUseSSL,
-			Bucket: cfg.S3Bucket, Region: cfg.S3Region,
+			Bucket: cfg.S3Bucket, ServerSideEncryption: cfg.S3SSE, Region: cfg.S3Region,
 		}); err == nil {
 			objStore = m
 		} else if !errors.Is(err, storage.ErrNotConfigured) {
@@ -86,15 +88,26 @@ func NewWithOptions(cfg *config.Config, pool *pgxpool.Pool, opts Options) (*App,
 			Endpoint: cfg.S3Endpoint, PublicEndpoint: cfg.S3PublicEndpoint,
 			AccessKey: cfg.S3AccessKey, SecretKey: cfg.S3SecretKey,
 			UseSSL: cfg.S3UseSSL, PublicUseSSL: cfg.S3PublicUseSSL,
-			Bucket: cfg.S3BucketSelfies, Region: cfg.S3Region,
+			Bucket: cfg.S3BucketSelfies, ServerSideEncryption: cfg.S3SSE, Region: cfg.S3Region,
 		}); err == nil {
 			selfieStore = sm
 		}
+		if cfg.S3BucketPayslips == cfg.S3Bucket {
+			payslipStore = objStore
+		} else if pm, err := storage.NewMinIO(storage.Config{
+			Endpoint: cfg.S3Endpoint, PublicEndpoint: cfg.S3PublicEndpoint,
+			AccessKey: cfg.S3AccessKey, SecretKey: cfg.S3SecretKey,
+			UseSSL: cfg.S3UseSSL, PublicUseSSL: cfg.S3PublicUseSSL,
+			Bucket: cfg.S3BucketPayslips, ServerSideEncryption: cfg.S3SSE, Region: cfg.S3Region,
+		}); err == nil {
+			payslipStore = pm
+		}
 	}
 	employeeMod := employee.New(pool, auditLog, cipher, objStore, authMod.Service, mw)
+	employeeMod.SetSelfieStore(selfieStore)
 	attendanceMod := attendance.New(pool, auditLog, selfieStore, objStore, mail, cfg.FrontendURL, mw)
 	leaveMod := leave.New(pool, auditLog, objStore, mail, cfg.FrontendURL, mw)
-	payrollMod := payroll.New(pool, auditLog, cipher, objStore, mail, cfg.FrontendURL, mw)
+	payrollMod := payroll.New(pool, auditLog, cipher, payslipStore, mail, cfg.FrontendURL, mw)
 	reportMod := report.New(pool, auditLog, mw)
 	authMod.Handler.SetInboxProbe(leaveMod.Service.InboxProbe)
 
@@ -128,14 +141,13 @@ func NewWithOptions(cfg *config.Config, pool *pgxpool.Pool, opts Options) (*App,
 	leaveMod.Register(api)
 	payrollMod.Register(api)
 	reportMod.Register(api)
-	api.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) {
-		pingCtx, cancel := context.WithTimeout(r.Context(), 2*time.Second)
-		defer cancel()
-		if err := pool.Ping(pingCtx); err != nil {
-			httpx.Fail(w, r, httpx.NewError(http.StatusServiceUnavailable, "UNHEALTHY", "database tidak tersedia"))
-			return
-		}
-		httpx.JSON(w, r, http.StatusOK, map[string]any{"status": "ok"})
+	registerHealthRoutes(api, mw, healthDeps{
+		cfg:          cfg,
+		pool:         pool,
+		startedAt:    time.Now().UTC(),
+		docStore:     objStore,
+		selfieStore:  selfieStore,
+		payslipStore: payslipStore,
 	})
 
 	root := http.NewServeMux()

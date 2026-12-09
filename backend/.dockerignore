@@ -1,10 +1,7 @@
+.git
 .env
 .env.*
-*.pem
-*.key
 *.log
-*.exe
-*.test
-*.out
-bin/
-.git/
+tmp/
+dist/
+coverage*

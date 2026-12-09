@@ -1,0 +1,162 @@
+# Stack produksi Ranah HRIS (Cloud Indonesia: IDCloudHost / Biznet Gio / AWS ap-southeast-3).
+# Default: terhubung ke Managed PostgreSQL (sslmode=require) & Managed S3 Jakarta melalui environment.
+# Opsional: jalankan dengan `--profile local-infra` bila hosting PostgreSQL & MinIO pada host yang sama.
+#
+# Contoh menjalankan:
+#   docker compose -f deploy/docker-compose.prod.yml --env-file /etc/ranah/prod.env up -d --build
+
+services:
+  caddy:
+    image: caddy:2.9-alpine
+    restart: unless-stopped
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp"
+    environment:
+      APP_DOMAIN: ${APP_DOMAIN:?APP_DOMAIN wajib diisi}
+      ACME_EMAIL: ${ACME_EMAIL:?ACME_EMAIL wajib diisi}
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    depends_on:
+      backend:
+        condition: service_healthy
+      frontend:
+        condition: service_healthy
+    networks:
+      - ranah_internal
+    deploy:
+      resources:
+        limits:
+          cpus: "0.5"
+          memory: 256M
+
+  backend:
+    build:
+      context: ../backend
+      dockerfile: Dockerfile
+      args:
+        VERSION: ${APP_VERSION:-1.0.0}
+        COMMIT: ${APP_COMMIT:-prod}
+        BUILT_AT: ${APP_BUILT_AT:-unknown}
+    restart: unless-stopped
+    read_only: true
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    environment:
+      APP_ENV: production
+      HTTP_ADDR: ":8080"
+      DATABASE_URL: ${DATABASE_URL:?DATABASE_URL wajib diisi dengan sslmode=require}
+      DB_MIN_CONNS: ${DB_MIN_CONNS:-10}
+      DB_MAX_CONNS: ${DB_MAX_CONNS:-40}
+      JWT_SECRET: ${JWT_SECRET:?JWT_SECRET wajib diisi}
+      ENCRYPTION_KEYS: ${ENCRYPTION_KEYS:?ENCRYPTION_KEYS wajib diisi}
+      BLIND_INDEX_KEY: ${BLIND_INDEX_KEY:?BLIND_INDEX_KEY wajib diisi terpisah}
+      COOKIE_SECURE: "true"
+      COOKIE_DOMAIN: ${COOKIE_DOMAIN:-}
+      FRONTEND_URL: https://${APP_DOMAIN:?APP_DOMAIN wajib diisi}
+      ALLOWED_ORIGINS: https://${APP_DOMAIN:?APP_DOMAIN wajib diisi}
+      TRUSTED_PROXIES: ${TRUSTED_PROXIES:-172.16.0.0/12,10.0.0.0/8,127.0.0.1/32}
+      SMTP_ADDR: ${SMTP_ADDR:?SMTP_ADDR wajib diisi}
+      SMTP_USER: ${SMTP_USER:-}
+      SMTP_PASS: ${SMTP_PASS:-}
+      SMTP_TLS_MODE: ${SMTP_TLS_MODE:-required}
+      MAIL_FROM: ${MAIL_FROM:?MAIL_FROM wajib diisi}
+      BOOTSTRAP_ADMIN_EMAIL: ${BOOTSTRAP_ADMIN_EMAIL:-}
+      BOOTSTRAP_ADMIN_PASSWORD: ${BOOTSTRAP_ADMIN_PASSWORD:-}
+      BOOTSTRAP_ADMIN_NAME: ${BOOTSTRAP_ADMIN_NAME:-Super Admin}
+      PRIVACY_NOTICE_VERSION: ${PRIVACY_NOTICE_VERSION:-2026-01}
+      TOTP_ISSUER: ${TOTP_ISSUER:-Ranah HRIS}
+      S3_ENDPOINT: ${S3_ENDPOINT:-}
+      S3_PUBLIC_ENDPOINT: ${S3_PUBLIC_ENDPOINT:-}
+      S3_ACCESS_KEY: ${S3_ACCESS_KEY:-}
+      S3_SECRET_KEY: ${S3_SECRET_KEY:-}
+      S3_USE_SSL: ${S3_USE_SSL:-true}
+      S3_PUBLIC_USE_SSL: ${S3_PUBLIC_USE_SSL:-true}
+      S3_BUCKET_DOCUMENTS: ${S3_BUCKET_DOCUMENTS:-hris-documents}
+      S3_BUCKET_SELFIES: ${S3_BUCKET_SELFIES:-hris-selfies}
+      S3_BUCKET_PAYSLIPS: ${S3_BUCKET_PAYSLIPS:-hris-payslips}
+      S3_SSE: ${S3_SSE:-AES256}
+      S3_REGION: ${S3_REGION:-ap-southeast-3}
+    networks:
+      - ranah_internal
+    deploy:
+      resources:
+        limits:
+          cpus: "2.0"
+          memory: 1G
+
+  frontend:
+    build:
+      context: ../frontend
+      dockerfile: Dockerfile
+      args:
+        NEXT_PUBLIC_S3_ORIGIN: ${NEXT_PUBLIC_S3_ORIGIN:-}
+    restart: unless-stopped
+    read_only: true
+    tmpfs:
+      - /tmp:size=64M
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    environment:
+      NODE_ENV: production
+      BACKEND_URL: http://backend:8080
+      NEXT_PUBLIC_S3_ORIGIN: ${NEXT_PUBLIC_S3_ORIGIN:-}
+    depends_on:
+      backend:
+        condition: service_healthy
+    networks:
+      - ranah_internal
+    deploy:
+      resources:
+        limits:
+          cpus: "1.0"
+          memory: 512M
+
+  # Profil opsional hanya untuk self-hosted DB/MinIO (produksi disarankan memakai Managed PostgreSQL & S3 Jakarta).
+  postgres:
+    profiles: ["local-infra"]
+    image: postgres:16.4-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-hris}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD wajib diisi}
+      POSTGRES_DB: ${POSTGRES_DB:-hris}
+    volumes:
+      - pgdata_prod:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER:-hris} -d $${POSTGRES_DB:-hris}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    networks:
+      - ranah_internal
+
+  minio:
+    profiles: ["local-infra"]
+    image: minio/minio:RELEASE.2025-02-28T09-55-16Z
+    restart: unless-stopped
+    command: server /data
+    environment:
+      MINIO_ROOT_USER: ${MINIO_ROOT_USER:?MINIO_ROOT_USER wajib diisi}
+      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:?MINIO_ROOT_PASSWORD wajib diisi}
+    volumes:
+      - miniodata_prod:/data
+    networks:
+      - ranah_internal
+
+networks:
+  ranah_internal:
+    driver: bridge
+
+volumes:
+  caddy_data:
+  caddy_config:
+  pgdata_prod:
+  miniodata_prod:

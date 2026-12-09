@@ -1,0 +1,49 @@
+{
+	email {$ACME_EMAIL}
+	servers {
+		protocols h1 h2 h3
+	}
+}
+
+{$APP_DOMAIN} {
+	encode zstd gzip
+
+	tls {
+		protocols tls1.3
+	}
+
+	header {
+		Strict-Transport-Security "max-age=63072000; includeSubDomains"
+		X-Content-Type-Options "nosniff"
+		X-Frame-Options "DENY"
+		Referrer-Policy "strict-origin-when-cross-origin"
+		-Server
+	}
+
+	# Batas ukuran upload dokumen/import (12 MB)
+	request_body {
+		max_size 12MB
+	}
+
+	# Teruskan seluruh endpoint API langsung ke Go backend (BFF same-origin).
+	handle /api/v1/* {
+		reverse_proxy backend:8080 {
+			header_up X-Real-IP {remote_host}
+			health_uri /api/v1/readyz
+			health_interval 15s
+			health_timeout 3s
+		}
+	}
+
+	# Aplikasi web Next.js 16 standalone.
+	handle {
+		reverse_proxy frontend:3000 {
+			header_up X-Real-IP {remote_host}
+		}
+	}
+
+	log {
+		output stdout
+		format json
+	}
+}

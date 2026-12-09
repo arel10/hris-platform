@@ -50,6 +50,28 @@ func TestCipherRotationAADAndExplicitBlindKey(t *testing.T) {
 	if _, err := cBoth.Decrypt(ct, AAD(id, "other_field")); err == nil {
 		t.Fatal("AAD berbeda wajib gagal didekripsi")
 	}
+
+	// Uji helper Rotate: v1 -> v2, idempoten setelah dirotasi.
+	if !cBoth.NeedsRotation(ct) {
+		t.Fatal("ciphertext v1 wajib NeedsRotation saat current=2")
+	}
+	v, err := KeyVersion(ct)
+	if err != nil || v != 1 {
+		t.Fatalf("KeyVersion = %d, err = %v; ingin 1", v, err)
+	}
+	ct2, changed, err := cBoth.Rotate(ct, aad)
+	if err != nil || !changed {
+		t.Fatalf("Rotate gagal: changed=%v err=%v", changed, err)
+	}
+	if v2, err := KeyVersion(ct2); err != nil || v2 != 2 {
+		t.Fatalf("versi pasca-rotasi = %d, err = %v; ingin 2", v2, err)
+	}
+	if pt2, err := c2.Decrypt(ct2, aad); err != nil || string(pt2) != "3171012345678901" {
+		t.Fatalf("dekripsi c2-only pasca rotasi gagal: %q %v", pt2, err)
+	}
+	if _, changedAgain, err := cBoth.Rotate(ct2, aad); err != nil || changedAgain {
+		t.Fatalf("rotasi kedua harus no-op: changed=%v err=%v", changedAgain, err)
+	}
 }
 
 func TestJWTVersionedAndAlgEnforcement(t *testing.T) {

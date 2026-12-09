@@ -3,13 +3,18 @@ package main
 import (
 	"context"
 	"errors"
+	"flag"
+	"fmt"
 	"log/slog"
+	"net"
 	"net/http"
 	"os"
 	"os/signal"
+	"strings"
 	"syscall"
 	"time"
 
+	"hris/internal/buildinfo"
 	"hris/internal/config"
 	"hris/internal/rbac"
 	"hris/internal/server"
@@ -18,11 +23,45 @@ import (
 )
 
 func main() {
+	healthcheck := flag.Bool("healthcheck", false, "cek kesiapan API lokal (/api/v1/readyz) lalu keluar")
+	flag.Parse()
+	if *healthcheck {
+		if err := runHealthcheck(); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		return
+	}
 	slog.SetDefault(slog.New(slog.NewJSONHandler(os.Stdout, nil)))
 	if err := run(); err != nil {
 		slog.Error("fatal", "err", err)
 		os.Exit(1)
 	}
+}
+
+func runHealthcheck() error {
+	addr := strings.TrimSpace(os.Getenv("HTTP_ADDR"))
+	if addr == "" {
+		addr = ":8080"
+	}
+	host, port, err := net.SplitHostPort(addr)
+	if err != nil {
+		return fmt.Errorf("HTTP_ADDR tidak valid: %w", err)
+	}
+	if host == "" || host == "0.0.0.0" || host == "::" {
+		host = "127.0.0.1"
+	}
+	target := "http://" + net.JoinHostPort(host, port) + "/api/v1/readyz"
+	cli := &http.Client{Timeout: 3 * time.Second}
+	resp, err := cli.Get(target)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return fmt.Errorf("readyz mengembalikan status %d", resp.StatusCode)
+	}
+	return nil
 }
 
 func run() error {
@@ -71,7 +110,8 @@ func run() error {
 	}
 	errCh := make(chan error, 1)
 	go func() {
-		slog.Info("API berjalan", "addr", cfg.HTTPAddr, "env", cfg.Env)
+		bi := buildinfo.Get()
+		slog.Info("API berjalan", "addr", cfg.HTTPAddr, "env", cfg.Env, "version", bi.Version, "commit", bi.Commit)
 		errCh <- srv.ListenAndServe()
 	}()
 	select {

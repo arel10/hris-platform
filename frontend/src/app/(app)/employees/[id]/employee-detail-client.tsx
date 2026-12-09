@@ -9,9 +9,11 @@ import { FormError } from "@/components/auth-shell";
 import { Modal } from "@/components/modal";
 import { Alert, Avatar, InfoField } from "@/components/ui";
 import {
+  IconAlertTriangle,
   IconArrowLeft,
   IconBriefcase,
   IconCalendar,
+  IconDownload,
   IconFileText,
   IconMail,
   IconMapPin,
@@ -37,6 +39,7 @@ interface Props {
   canManageSalary: boolean;
   canReadDocs: boolean;
   canManageDocs: boolean;
+  canSystemManage: boolean;
 }
 
 type Tab = "profile" | "employments" | "bank_tax" | "documents";
@@ -55,6 +58,7 @@ export function EmployeeDetailClient({
   canManageSalary,
   canReadDocs,
   canManageDocs,
+  canSystemManage,
 }: Props) {
   const sp = useSearchParams();
   const createdFlag = sp.get("created");
@@ -70,6 +74,83 @@ export function EmployeeDetailClient({
   const [statusBusy, setStatusBusy] = useState(false);
   const [statusInfo, setStatusInfo] = useState<{ text: string; tone: "success" | "warning" } | null>(null);
   const [resending, setResending] = useState(false);
+  const [pdpBusy, setPdpBusy] = useState(false);
+  const [anonModal, setAnonModal] = useState(false);
+  const [anonCode, setAnonCode] = useState("");
+  const [anonReason, setAnonReason] = useState("");
+  const [anonOverride, setAnonOverride] = useState(false);
+  const [anonBusy, setAnonBusy] = useState(false);
+  const [anonErr, setAnonErr] = useState<string | null>(null);
+
+  async function downloadPDPExport() {
+    if (!emp) return;
+    setPdpBusy(true);
+    setStatusInfo(null);
+    setError(null);
+    try {
+      const res = await fetch(`/api/v1/employees/${employeeId}/pdp-export?download=true`, {
+        credentials: "include",
+      });
+      if (!res.ok) {
+        let msg = "Gagal mengekspor data pribadi karyawan.";
+        try {
+          const j = (await res.json()) as { error?: { message?: string } };
+          if (j?.error?.message) msg = j.error.message;
+        } catch {
+          /* ignore */
+        }
+        throw new Error(msg);
+      }
+      const blob = await res.blob();
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = `ranah-data-pribadi-${emp.employee_code.toLowerCase()}.json`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(url);
+      setStatusInfo({
+        tone: "success",
+        text: "Salinan data pribadi (UU PDP) berhasil diunduh dan tercatat di log audit.",
+      });
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "Gagal mengekspor data pribadi.");
+    } finally {
+      setPdpBusy(false);
+    }
+  }
+
+  async function submitAnonymize(e: React.FormEvent) {
+    e.preventDefault();
+    if (!emp) return;
+    if (anonCode.trim().toUpperCase() !== emp.employee_code.toUpperCase()) {
+      setAnonErr(`Ketik persis kode karyawan ${emp.employee_code} untuk mengonfirmasi.`);
+      return;
+    }
+    setAnonBusy(true);
+    setAnonErr(null);
+    try {
+      const { data } = await api<{
+        anonymized_full_name: string;
+        documents_purged: number;
+        selfies_purged: number;
+      }>(`/employees/${employeeId}/anonymize`, {
+        method: "POST",
+        body: { reason: anonReason, override_tax_retention: anonOverride },
+      });
+      setAnonModal(false);
+      await load();
+      setStatusInfo({
+        tone: "success",
+        text: `Anonimisasi PII selesai (${data.anonymized_full_name}; ${data.documents_purged} dokumen & ${data.selfies_purged} selfie dibersihkan). Ledger payroll tetap terjaga.`,
+      });
+    } catch (err) {
+      setAnonErr(err instanceof ApiError ? (err.details[0]?.issue ?? err.message) : "Gagal menganonimkan PII.");
+    } finally {
+      setAnonBusy(false);
+    }
+  }
 
   async function resendActivation() {
     setResending(true);
@@ -242,6 +323,17 @@ export function EmployeeDetailClient({
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
+            {(isSelf || canManageDocs) && (
+              <button
+                type="button"
+                className="btn-secondary btn-sm"
+                disabled={pdpBusy}
+                onClick={downloadPDPExport}
+              >
+                <IconDownload size={15} />
+                {pdpBusy ? "Menyiapkan…" : "Ekspor UU PDP"}
+              </button>
+            )}
             {canResendActivation && emp.user_status === "PENDING_ACTIVATION" && (
               <button type="button" className="btn-secondary btn-sm" disabled={resending} onClick={resendActivation}>
                 <IconMail size={15} />
@@ -266,6 +358,25 @@ export function EmployeeDetailClient({
                 Ubah status / offboarding
               </button>
             )}
+            {canSystemManage &&
+              !isSelf &&
+              TERMINAL.has(emp.employment_status) &&
+              !emp.full_name.startsWith("Anonim (") && (
+                <button
+                  type="button"
+                  className="btn-danger btn-sm"
+                  onClick={() => {
+                    setAnonCode("");
+                    setAnonReason("");
+                    setAnonOverride(false);
+                    setAnonErr(null);
+                    setAnonModal(true);
+                  }}
+                >
+                  <IconAlertTriangle size={15} />
+                  Anonimisasi PII
+                </button>
+              )}
           </div>
         </div>
 
@@ -406,6 +517,78 @@ export function EmployeeDetailClient({
           </div>
 
           <FormError message={statusErr} />
+        </form>
+      </Modal>
+
+      {/* UU PDP PII Anonymization modal (Super Admin only, terminal status only) */}
+      <Modal
+        open={anonModal}
+        title="Anonimisasi PII Karyawan (UU PDP)"
+        description="Tindakan permanen dan tidak dapat dibatalkan. NIK, NPWP, rekening bank, BPJS, kontak, dokumen privat, dan foto selfie akan dihapus; catatan finansial payroll tetap utuh demi integritas pajak."
+        icon={<IconAlertTriangle size={17} />}
+        onClose={() => !anonBusy && setAnonModal(false)}
+        footer={
+          <>
+            <button type="button" className="btn-secondary" disabled={anonBusy} onClick={() => setAnonModal(false)}>
+              Batal
+            </button>
+            <button
+              type="submit"
+              form="employee-anonymize-form"
+              className="btn-danger"
+              disabled={anonBusy || anonCode.trim().toUpperCase() !== emp.employee_code.toUpperCase()}
+            >
+              {anonBusy ? "Memproses…" : "Hapus PII Permanen"}
+            </button>
+          </>
+        }
+      >
+        <form id="employee-anonymize-form" onSubmit={submitAnonymize} className="space-y-4">
+          <Alert tone="warning" title="Konfirmasi penghapusan permanen">
+            Target: <strong>{emp.full_name}</strong> (<span className="font-mono">{emp.employee_code}</span>).
+            Setelah diproses, akun login dan seluruh berkas sensitif tidak dapat dipulihkan.
+          </Alert>
+          <div>
+            <label className="label" htmlFor="anon-code">
+              Ketik ulang kode karyawan <span className="font-mono font-semibold text-ink">{emp.employee_code}</span> *
+            </label>
+            <input
+              id="anon-code"
+              type="text"
+              className="input font-mono"
+              required
+              placeholder={emp.employee_code}
+              value={anonCode}
+              onChange={(e) => setAnonCode(e.target.value)}
+            />
+          </div>
+          <div>
+            <label className="label" htmlFor="anon-reason">Alasan &amp; dasar hukum (minimal 10 karakter) *</label>
+            <textarea
+              id="anon-reason"
+              rows={3}
+              className="input h-auto py-2.5"
+              required
+              minLength={10}
+              maxLength={500}
+              placeholder="Contoh: Permintaan penghapusan subjek data No. PDP-2026-001 disetujui DPO…"
+              value={anonReason}
+              onChange={(e) => setAnonReason(e.target.value)}
+            />
+          </div>
+          <label className="flex items-start gap-2.5 rounded-lg border border-line bg-subtle/60 p-3 text-xs leading-relaxed text-ink">
+            <input
+              type="checkbox"
+              className="mt-0.5 h-4 w-4 rounded border-line text-brand"
+              checked={anonOverride}
+              onChange={(e) => setAnonOverride(e.target.checked)}
+            />
+            <span>
+              <strong>Override masa retensi pajak 10 tahun (UU KUP)</strong> — centang hanya bila masa keluar
+              karyawan kurang dari 10 tahun dan tersedia persetujuan tertulis DPO / perintah hukum.
+            </span>
+          </label>
+          <FormError message={anonErr} />
         </form>
       </Modal>
     </div>

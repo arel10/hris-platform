@@ -33,6 +33,9 @@ func New(pool *pgxpool.Pool, a *audit.Logger, c *security.Cipher, store storage.
 
 func (m *Module) Register(mux *http.ServeMux) { m.Handler.Register(mux) }
 
+// SetSelfieStore meneruskan storage bucket selfie agar anonimisasi UU PDP ikut membersihkan foto selfie.
+func (m *Module) SetSelfieStore(st storage.ObjectStore) { m.Service.SetSelfieStore(st) }
+
 // Close menghentikan rate limiter dan menunggu pekerjaan latar belakang selesai sebelum server berhenti.
 func (m *Module) Close() {
 	if m.heavyLimit != nil {

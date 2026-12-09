@@ -1,6 +1,7 @@
 package handler
 
 import (
+	"encoding/json"
 	"io"
 	"net/http"
 	"net/url"
@@ -43,6 +44,7 @@ func (h *Handler) Register(mux *http.ServeMux) {
 	}
 
 	mux.Handle("GET /employees/me", with("employee.read", h.me))
+	mux.Handle("GET /employees/me/pdp-export", h.rateLimitAuth(authn(http.HandlerFunc(h.exportPDPMe))))
 	mux.Handle("GET /employees", with("employee.read", h.list))
 	mux.Handle("POST /employees/search", with("employee.read", h.search))
 	mux.Handle("POST /employees", withAll("employee.create", h.create))
@@ -50,6 +52,8 @@ func (h *Handler) Register(mux *http.ServeMux) {
 	mux.Handle("POST /employees/import", heavy("employee.import", true, h.importFile))
 	mux.Handle("GET /employees/export", heavy("employee.export", false, h.export))
 	mux.Handle("GET /employees/{id}", with("employee.read", h.get))
+	mux.Handle("GET /employees/{id}/pdp-export", h.rateLimitAuth(authn(http.HandlerFunc(h.exportPDP))))
+	mux.Handle("POST /employees/{id}/anonymize", withAll("system.manage", h.anonymizePII))
 	mux.Handle("PATCH /employees/{id}", with("employee.update", h.update))
 	mux.Handle("POST /employees/{id}/resend-activation", heavy("employee.create", true, h.resendActivation))
 	mux.Handle("GET /employees/{id}/employments", with("employee.read", h.listEmployments))
@@ -427,4 +431,75 @@ func writeFile(w http.ResponseWriter, name, contentType string, data []byte) {
 	w.Header().Set("Cache-Control", "no-store")
 	w.WriteHeader(http.StatusOK)
 	_, _ = w.Write(data)
+}
+
+// ---------- Kepatuhan UU PDP (Hak Akses & Penghapusan/Anonimisasi) ----------
+
+func (h *Handler) rateLimitAuth(next http.Handler) http.Handler {
+	if h.heavyLimit != nil {
+		return httpx.RateLimitByIP(h.heavyLimit)(next)
+	}
+	return next
+}
+
+func pdpActorOf(r *http.Request) service.PDPExportActor {
+	p := principal(r)
+	return service.PDPExportActor{
+		UserID:            p.UserID,
+		CanManageEmployee: p.ScopeFor("employee.document.manage") == rbac.ScopeAll,
+		CanReadPayrollAll: p.ScopeFor("payroll.read") == rbac.ScopeAll,
+	}
+}
+
+func (h *Handler) exportPDPMe(w http.ResponseWriter, r *http.Request) {
+	pkg, err := h.svc.ExportPDPMe(r.Context(), pdpActorOf(r))
+	h.writePDPExport(w, r, pkg, err)
+}
+
+func (h *Handler) exportPDP(w http.ResponseWriter, r *http.Request) {
+	id, err := httpx.PathUUID(r, "id")
+	if err != nil {
+		httpx.Fail(w, r, err)
+		return
+	}
+	pkg, err := h.svc.ExportPDP(r.Context(), pdpActorOf(r), id)
+	h.writePDPExport(w, r, pkg, err)
+}
+
+func (h *Handler) writePDPExport(w http.ResponseWriter, r *http.Request, pkg *domain.PDPExport, err error) {
+	if err != nil {
+		httpx.Fail(w, r, err)
+		return
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	if strings.EqualFold(r.URL.Query().Get("download"), "true") {
+		raw, merr := json.MarshalIndent(pkg, "", "  ")
+		if merr != nil {
+			httpx.Fail(w, r, merr)
+			return
+		}
+		code := strings.ToLower(strings.TrimSpace(pkg.Profile.EmployeeCode))
+		if code == "" {
+			code = "karyawan"
+		}
+		writeFile(w, "ranah-data-pribadi-"+code+".json", "application/json; charset=utf-8", raw)
+		return
+	}
+	httpx.JSON(w, r, http.StatusOK, pkg)
+}
+
+func (h *Handler) anonymizePII(w http.ResponseWriter, r *http.Request) {
+	id, err := httpx.PathUUID(r, "id")
+	if err != nil {
+		httpx.Fail(w, r, err)
+		return
+	}
+	var in domain.AnonymizeInput
+	if err := httpx.DecodeJSON(r, &in); err != nil {
+		httpx.Fail(w, r, err)
+		return
+	}
+	uid := principal(r).UserID
+	res, err := h.svc.AnonymizePII(r.Context(), &uid, id, in)
+	respond(w, r, http.StatusOK, res, err)
 }

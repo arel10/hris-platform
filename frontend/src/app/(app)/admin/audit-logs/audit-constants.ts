@@ -56,6 +56,9 @@ export const ACTION_LABELS: Record<string, string> = {
   EMPLOYEE_DOCUMENT_DELETED: "Menghapus dokumen karyawan",
   EMPLOYEE_IMPORTED: "Import massal data karyawan",
   EMPLOYEE_EXPORTED: "Export data karyawan",
+  EMPLOYEE_PDP_EXPORTED: "Ekspor salinan data pribadi (UU PDP)",
+  EMPLOYEE_PII_ANONYMIZED: "Anonimisasi PII karyawan (UU PDP)",
+  ENCRYPTION_KEYS_ROTATED: "Rotasi kunci enkripsi PII",
   ATTENDANCE_CHECK_IN: "Check-in kehadiran",
   ATTENDANCE_CHECK_OUT: "Check-out kehadiran",
   ATTENDANCE_ANOMALY_REVIEWED: "Meninjau anomali kehadiran",
@@ -138,6 +141,7 @@ export const ENTITY_OPTIONS: Array<{ value: string; label: string }> = [
   { value: "PAYROLL_ADJUSTMENT", label: "Adjustment / Rapel" },
   { value: "PAYSLIP", label: "Slip Gaji" },
   { value: "REPORT", label: "Laporan Strategis" },
+  { value: "SYSTEM", label: "Sistem & Enkripsi" },
 ];
 
 export const ENTITY_META: Record<
@@ -167,6 +171,7 @@ export const ENTITY_META: Record<
   PAYROLL_ADJUSTMENT: { label: "Rapel / Koreksi", tone: "warning" },
   PAYSLIP: { label: "Slip Gaji", tone: "info" },
   REPORT: { label: "Laporan", tone: "info" },
+  SYSTEM: { label: "Sistem", tone: "brand" },
 };
 
 const FIELD_LABELS: Record<string, string> = {
@@ -281,6 +286,20 @@ const FIELD_LABELS: Record<string, string> = {
   is_fixed_wage: "Upah tetap",
   is_taxable: "Objek PPh 21",
   type: "Tipe laporan",
+  self_request: "Permintaan mandiri",
+  financial_included: "Sertakan nominal gaji",
+  document_count: "Jumlah dokumen",
+  payslip_count: "Jumlah slip gaji",
+  override_tax_retention: "Override retensi pajak 10 thn",
+  documents_purged_count: "Dokumen dibersihkan",
+  selfies_purged_count: "Selfie dibersihkan",
+  attachments_count: "Lampiran dibersihkan",
+  target_version: "Versi kunci target",
+  employees_rotated: "NIK dirotasi",
+  bank_accounts_rotated: "Rekening bank dirotasi",
+  tax_profiles_rotated: "NPWP/BPJS dirotasi",
+  users_rotated: "Secret 2FA dirotasi",
+  total_rotated: "Total baris dirotasi",
 };
 
 const DATE_FMT = new Intl.DateTimeFormat("id-ID", { day: "2-digit", month: "short", year: "numeric" });

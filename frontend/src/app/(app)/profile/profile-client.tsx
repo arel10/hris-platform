@@ -10,6 +10,7 @@ import {
   IconArrowRight,
   IconBriefcase,
   IconCheckCircle,
+  IconDownload,
   IconEye,
   IconEyeOff,
   IconKey,
@@ -47,7 +48,43 @@ export function ProfileClient({ fullName, email, roleName, totpEnabled, requires
   const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null);
   const [modalErr, setModalErr] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [pdpBusy, setPdpBusy] = useState(false);
   const [passwordOpen, setPasswordOpen] = useState(false);
+
+  async function downloadMyPDP() {
+    setPdpBusy(true);
+    setMsg(null);
+    try {
+      const res = await fetch("/api/v1/employees/me/pdp-export?download=true", {
+        credentials: "include",
+      });
+      if (!res.ok) {
+        let errText = "Gagal mengunduh salinan data pribadi.";
+        try {
+          const j = (await res.json()) as { error?: { message?: string } };
+          if (j?.error?.message) errText = j.error.message;
+        } catch {
+          /* ignore */
+        }
+        throw new Error(errText);
+      }
+      const blob = await res.blob();
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      const code = emp?.employee_code ? emp.employee_code.toLowerCase() : "saya";
+      a.href = url;
+      a.download = `ranah-data-pribadi-${code}.json`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(url);
+      setMsg({ ok: true, text: "Salinan data pribadi Anda (JSON) berhasil diunduh dan tercatat di log audit." });
+    } catch (err) {
+      setMsg({ ok: false, text: err instanceof Error ? err.message : "Gagal mengunduh salinan data pribadi." });
+    } finally {
+      setPdpBusy(false);
+    }
+  }
 
   useEffect(() => {
     const ctrl = new AbortController();
@@ -205,6 +242,37 @@ export function ProfileClient({ fullName, email, roleName, totpEnabled, requires
               <span>Password disimpan sebagai hash Argon2id. Tim HR tidak dapat melihat password Anda.</span>
             </div>
           </section>
+
+          {/* UU PDP Data Subject Access */}
+          {emp && (
+            <section className="card p-5 sm:p-6">
+              <div className="flex flex-wrap items-start justify-between gap-3">
+                <div>
+                  <h2 className="text-[15px] font-semibold text-ink">Privasi &amp; Hak Subjek Data (UU PDP)</h2>
+                  <p className="mt-1 max-w-xl text-[13px] leading-relaxed text-muted">
+                    Sesuai UU No. 27 Tahun 2022 tentang Pelindungan Data Pribadi, Anda berhak memperoleh salinan
+                    terstruktur seluruh data pribadi, riwayat pekerjaan, absensi, cuti, dan slip gaji Anda.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  className="btn-secondary btn-sm"
+                  disabled={pdpBusy}
+                  onClick={downloadMyPDP}
+                >
+                  <IconDownload size={15} />
+                  {pdpBusy ? "Menyiapkan…" : "Unduh Salinan Data Pribadi"}
+                </button>
+              </div>
+              <div className="mt-4 flex items-start gap-2.5 rounded-lg border border-line bg-subtle/60 px-3.5 py-2.5 text-xs leading-relaxed text-muted">
+                <IconShield size={15} className="mt-0.5 shrink-0" />
+                <span>
+                  Berkas JSON berisi data pribadi lengkap termasuk NIK &amp; rekening bank. Simpan di tempat aman;
+                  setiap pengunduhan tercatat di log audit keamanan.
+                </span>
+              </div>
+            </section>
+          )}
         </div>
 
         {/* Security sidebar */}
