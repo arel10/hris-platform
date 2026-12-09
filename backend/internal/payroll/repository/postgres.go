@@ -43,6 +43,11 @@ func (r *Postgres) WithTx(ctx context.Context, fn func(domain.Repository) error)
 }
 
 func (r *Postgres) WithAdvisoryLock(ctx context.Context, lockID int64, fn func(context.Context) error) (bool, error) {
+	// Pada PgBouncer transaction pooling (mis. Neon -pooler), session-level pg_try_advisory_lock tidak terikat sesi;
+	// konkurensi sudah dijaga oleh SELECT ... FOR UPDATE & transisi status atomik pada payroll_periods.
+	if strings.Contains(strings.ToLower(r.pool.Config().ConnConfig.Host), "-pooler.") {
+		return true, fn(ctx)
+	}
 	conn, err := r.pool.Acquire(ctx)
 	if err != nil {
 		return false, err

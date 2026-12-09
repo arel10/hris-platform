@@ -78,7 +78,7 @@ hris-platform/
 ├── tests/load/                  # Skrip load test k6 (500 check-in & 500 payroll)
 ├── docs/                        # PRD, SRS, ERD, API Spec, RBAC & UU PDP Spec, serta runbooks/
 ├── .github/workflows/ci.yml     # Pipeline CI (Go test + race + govulncheck, Next.js build, Docker)
-├── DEPLOY.md                    # Panduan deploy gratis (Vercel + Render/Koyeb + Neon)
+├── DEPLOY.md                    # Panduan deploy 100% gratis tanpa kartu kredit (Full Vercel + Neon)
 └── .env.example
 ```
 
@@ -162,7 +162,7 @@ RUN_LOAD_TEST=1 TEST_DATABASE_URL="postgres://hris:hris_dev_password@localhost:5
 
 ## Deployment & Dokumentasi
 
-- **Deploy Gratis (Vercel + Render/Koyeb + Neon):** lihat **[DEPLOY.md](DEPLOY.md)**.
+- **Deploy 100% Gratis Tanpa Kartu Kredit (Full Vercel + Neon):** lihat **[DEPLOY.md](DEPLOY.md)**.
 - **Deploy Produksi VPS / Cloud Indonesia (Docker + Caddy TLS 1.3):** lihat [docs/runbooks/go-live-checklist.md](docs/runbooks/go-live-checklist.md).
 - **Panduan UAT & Parallel Run Payroll:** lihat [docs/runbooks/uat-test-script.md](docs/runbooks/uat-test-script.md).
 - **SOP Respons Insiden UU PDP (3×24 Jam):** lihat [docs/runbooks/incident-response-uu-pdp.md](docs/runbooks/incident-response-uu-pdp.md).

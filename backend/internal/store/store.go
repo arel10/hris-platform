@@ -6,6 +6,7 @@ import (
 	"io/fs"
 	"log/slog"
 	"net"
+	"os"
 	"sort"
 	"strings"
 	"time"
@@ -51,15 +52,24 @@ func ConnectWithPool(ctx context.Context, url string, minConns, maxConns int32) 
 	if err != nil {
 		return nil, err
 	}
+	isServerless := os.Getenv("VERCEL") == "1"
 	if minConns > 0 {
 		cfg.MinConns = minConns
 	} else if !strings.Contains(url, "pool_min_conns") {
-		cfg.MinConns = 2
+		if isServerless {
+			cfg.MinConns = 0
+		} else {
+			cfg.MinConns = 2
+		}
 	}
 	if maxConns > 0 {
 		cfg.MaxConns = maxConns
 	} else if !strings.Contains(url, "pool_max_conns") {
-		cfg.MaxConns = 20
+		if isServerless {
+			cfg.MaxConns = 5
+		} else {
+			cfg.MaxConns = 20
+		}
 	}
 	if cfg.ConnConfig.ConnectTimeout == 0 {
 		// 20 detik agar cold-start serverless PostgreSQL (mis. Neon scale-to-zero) + TLS + channel_binding tidak mudah timeout.

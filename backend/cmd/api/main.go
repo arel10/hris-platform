@@ -83,17 +83,23 @@ func run() error {
 	defer pool.Close()
 
 	var app *server.App
+	skipMigrate := strings.EqualFold(strings.TrimSpace(os.Getenv("SKIP_STARTUP_MIGRATE")), "true")
 	if err := store.WithStartupLock(ctx, pool, func() error {
-		if err := store.Migrate(ctx, pool, migrations.FS); err != nil {
-			return err
-		}
-		if err := rbac.Seed(ctx, pool); err != nil {
-			return err
+		if !skipMigrate {
+			if err := store.Migrate(ctx, pool, migrations.FS); err != nil {
+				return err
+			}
+			if err := rbac.Seed(ctx, pool); err != nil {
+				return err
+			}
 		}
 		var err error
 		app, err = server.New(cfg, pool)
 		if err != nil {
 			return err
+		}
+		if skipMigrate {
+			return nil
 		}
 		return app.Auth.BootstrapSuperAdmin(ctx)
 	}); err != nil {

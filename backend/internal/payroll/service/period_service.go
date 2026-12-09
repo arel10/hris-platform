@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"log/slog"
 	"math"
+	"os"
 	"strings"
 	"sync"
 	"time"
@@ -87,7 +88,12 @@ func (s *Service) CreatePeriod(ctx context.Context, actor uuid.UUID, in domain.C
 }
 
 // StartCalculatePeriod memicu kalkulasi batch payroll di background worker dan langsung mengembalikan 202 Accepted.
+// Pada lingkungan serverless (VERCEL=1 atau SYNC_PAYROLL_CALC=true), kalkulasi dijalankan sinkron sebelum membalas
+// agar proses tidak terhenti ketika runtime membekukan goroutine pasca-response.
 func (s *Service) StartCalculatePeriod(ctx context.Context, actor, periodID uuid.UUID) (*domain.PayrollPeriod, error) {
+	if os.Getenv("VERCEL") == "1" || strings.EqualFold(os.Getenv("SYNC_PAYROLL_CALC"), "true") {
+		return s.CalculatePeriodSync(ctx, actor, periodID)
+	}
 	staleBefore := s.now().Add(-staleCalculationTTL)
 	var period *domain.PayrollPeriod
 	err := s.repo.WithTx(ctx, func(tx domain.Repository) error {
