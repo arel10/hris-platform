@@ -1,6 +1,6 @@
 import type { NextConfig } from "next";
 
-const backend = process.env.BACKEND_URL ?? "http://localhost:8080";
+const backend = (process.env.BACKEND_URL ?? "http://localhost:8080").trim().replace(/\/+$/, "");
 const s3Origin = (process.env.NEXT_PUBLIC_S3_ORIGIN ?? "").trim().replace(/\/+$/, "");
 
 const isProd = process.env.NODE_ENV === "production";

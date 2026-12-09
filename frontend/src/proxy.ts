@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 
-const BACKEND_URL = process.env.BACKEND_URL ?? "http://localhost:8080";
+const BACKEND_URL = (process.env.BACKEND_URL ?? "http://localhost:8080").trim().replace(/\/+$/, "");
 const PUBLIC_PATHS = ["/login", "/activate"];
 const TOKEN_CHAR_RE = /^[\w.-]+$/;
 
