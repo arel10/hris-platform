@@ -1,192 +1,169 @@
-# HRIS Platform
+# Ranah — Platform HRIS Indonesia (End-to-End)
 
-Aplikasi HR Management (**Employee, Attendance, Leave, Payroll**) untuk perusahaan. Seluruh dokumen kebutuhan, ERD, kontrak REST API, dan spesifikasi keamanan/UU PDP berada di folder [`docs/`](docs/).
+**Ranah** adalah platform **Human Resource Information System (HRIS)** modern berbasis web dan PWA yang dirancang khusus mengikuti regulasi ketenagakerjaan, perpajakan, jaminan sosial, dan pelindungan data pribadi di Indonesia:
 
----
-
-## 1. Struktur Monorepo
-
-```text
-hris-platform/
-├── backend/                          # REST API Go (net/http, pgx/v5, Argon2id, JWT, TOTP)
-│   ├── cmd/api/main.go               # Entrypoint: config -> DB -> migrate -> seed -> bootstrap -> HTTP server
-│   ├── migrations/                   # Embedded SQL migrations (forward-only, advisory lock)
-│   │   ├── 0001_init_auth_rbac_audit.sql
-│   │   ├── 0002_indexes.sql
-│   │   ├── 0003_org_employee.sql     # Fase 1: departments, positions, offices, employees, employments, bank/tax, documents
-│   │   └── 0004_phase1_indexes.sql   # Partial index position_id & office_location_id (WHERE is_current)
-│   ├── internal/
-│   │   ├── config/                   # Loader env + validasi rahasia, encryption keys & S3/MinIO
-│   │   ├── store/                    # Koneksi pgxpool & runner migrasi otomatis
-│   │   ├── storage/                  # ObjectStore (MinIO/S3) untuk upload & pre-signed URL dokumen privat
-│   │   ├── security/                 # Argon2id, AES-256-GCM (key_version + AAD), BlindIndex HMAC, JWT HS256
-│   │   ├── httpx/                    # Envelope JSON standar, error mapping, middleware, rate limiter, paging
-│   │   ├── audit/                    # Append-only audit logger + recursive masking field rahasia
-│   │   ├── rbac/                     # Principal loader, middleware Authenticate/Require, ScopeResolver + PGEmployeeLookup
-│   │   ├── mailer/                   # SMTP client (STARTTLS + timeout; Mailpit lokal)
-│   │   ├── auth/                     # Modul autentikasi, aktivasi akun, sesi & 2FA TOTP (Layered Architecture)
-│   │   ├── admin/                    # Modul administrasi sistem: roles, users, audit-logs (Layered Architecture)
-│   │   ├── org/                      # Modul Fase 1: master Departemen, Jabatan, Lokasi Kantor (Layered Architecture)
-│   │   ├── employee/                 # Modul Fase 1: CRUD Karyawan, Riwayat, Bank/Pajak, Dokumen, Import/Export
-│   │   └── server/                   # Perakitan dependency, routing /api/v1, & integration test Fase 0 + Fase 1
-│   └── Dockerfile
-├── frontend/                         # Next.js 16 (App Router) + Tailwind CSS v4 (bertindak sebagai BFF)
-│   └── src/
-│       ├── proxy.ts                  # BFF middleware: auto-refresh access token & proteksi route
-│       ├── lib/                      # Client API (single-flight refresh), server auth guard, menu RBAC
-│       ├── components/               # Komponen shell auth, navigasi aktif, tombol logout
-│       └── app/                      # Halaman publik (/login, /activate, /setup-2fa) & terproteksi ((app)/)
-├── deploy/
-│   └── docker-compose.yml            # PostgreSQL 16, MinIO (+ 3 bucket privat + lifecycle 365d), Mailpit
-├── docs/                             # PRD, SRS, ERD, REST API Spec, RBAC & UU PDP Spec
-├── .env.example
-└── .gitignore
-```
+- **UU Ketenagakerjaan & PP No. 35 Tahun 2021** — Kalkulasi upah lembur (SPL) otomatis (1,5× / 2× / 3× / 4× & batas 75% upah), masa kerja hak cuti tahunan, serta jenis cuti khusus berbayar (Pasal 93 UU 13/2003).
+- **PPh 21 TER (PP No. 58/2023 & PMK 168/2023)** — Perhitungan otomatis PPh 21 bulanan (Jan–Nov) dan rekonsiliasi Pasal 17 (Desember, termasuk Lebih Bayar) untuk metode **GROSS**, **NET**, dan **GROSS_UP** lintas seluruh PTKP (`TK/0`–`K/3`, `HB/0`–`HB/3`).
+- **BPJS Kesehatan & Ketenagakerjaan** — 5 komponen otomatis (Kesehatan 1%/4%, JHT 2%/3,7%, JP 1%/2%, JKK, JKM) lengkap dengan batas atas (cap) dinamis.
+- **UU PDP No. 27 Tahun 2022** — Enkripsi PII berlapis (`AES-256-GCM` + AAD per-entitas + `BlindIndex` HMAC), persetujuan privasi, audit log append-only, **Ekspor Salinan Data Pribadi (JSON)**, **Anonimisasi PII Pasca-Retensi**, serta CLI **Zero-Downtime Key Rotation**.
 
 ---
 
-## 2. Alur Kode & Arsitektur
+## Ringkasan Fitur (Fase 0 – Fase 5)
 
-### A. Alur Request End-to-End (BFF → Backend Layered Architecture)
+| Modul | Fitur Utama |
+|---|---|
+| **Autentikasi, RBAC & Audit** | Login Argon2id, JWT pendek + Refresh Token Rotation & Reuse Detection, 2FA TOTP + 8 recovery codes, lockout 5× brute-force, **6 peran RBAC × 47 permission granular** (`ALL`, `DEPARTMENT`, `DIRECT_REPORTS`, `SELF`, `LIMITED`), serta Audit Log append-only yang dijaga trigger PostgreSQL. |
+| **Organisasi & Karyawan** | Master Departemen (hierarki anti-siklus), Jabatan & Grade, Lokasi Kantor Geofence (peta Leaflet), profil karyawan terenkripsi, pencarian NIK 16 digit tanpa dekripsi, riwayat pekerjaan/promosi/PKWT, offboarding otomatis cabut sesi, dokumen privat S3 (magic-byte check + Pre-signed URL 3 menit), serta Import Excel (`dry-run`) & Export Excel/PDF. |
+| **Absensi & Lembur (SPL)** | Check-in/Check-out GPS Haversine + Geofence + Selfie, deteksi anomali & tinjauan HR, Koreksi Absensi dengan approval atasan, pengajuan & kalkulasi pengali Lembur PP 35/2021, jadwal kerja, serta sinkronisasi hari libur nasional dari Google Calendar. |
+| **Cuti & Approval Engine** | 9 jenis cuti standar RI, saldo & ledger mutasi cuti, Cuti Bersama & Tutup Tahun, alur persetujuan bertingkat (**Manager → HR**), Approval Inbox terpadu, Delegasi Approval sementara, eskalasi SLA, dan sinkronisasi otomatis ke catatan absensi. |
+| **Payroll Engine & Laporan** | Struktur gaji per karyawan efektif bertanggal, batch calculation asinkron, **Segregation of Duties** (`Finance Verify → Director Approve → Lock & Publish`), ledger payroll **immutable** (7 trigger PostgreSQL), Rapel/Adjustment, Slip Gaji PDF deterministik, Export CSV Transfer Bank (BCA, Mandiri, BNI, BRI, Generic), serta Dashboard & Laporan Strategis HR/Payroll. |
+| **Hardening & Operasional** | Probe `/livez`, `/readyz`, `/system/health` + halaman **Status Sistem** (`/admin/system`), Ekspor Data Pribadi & Anonimisasi PII (UU PDP), CLI `rotate-keys` & `pdp-anonymize`, backup/restore PostgreSQL terenkripsi, CI GitHub Actions, serta suite OWASP Top 10 & Load Testing 500 karyawan. |
+
+---
+
+## Arsitektur Sistem
 
 ```mermaid
 flowchart LR
-    B["Browser"] -->|"Cookie HttpOnly (same-origin)"| P["Next.js proxy.ts\n(Auto-refresh token & route guard)"]
-    P -->|"Rewrite /api/v1/*"| MW["Go HTTP Middleware\nRequestContext -> Recover -> SecurityHeaders -> OriginCheck"]
-    MW -->|"Auth + RBAC"| RBAC["rbac.Middleware\nAuthenticate(Stage) -> Require(Permission) -> ScopeResolver"]
-    RBAC --> H["Handler Layer\nDecode JSON / Query / PathUUID"]
-    H --> S["Service Layer\nAturan bisnis & orkestrasi transaksi"]
-    S -->|"domain.Repository"| R["Repository Layer\nParameterized SQL (pgx) + WithTx"]
-    R --> DB[("PostgreSQL 16\n+ Audit Log Append-Only")]
+    Browser["Browser / Mobile PWA"] -->|"HttpOnly Cookie (Same-Origin)"| Next["Next.js 16 BFF\n(proxy.ts + /api/v1 rewrite)"]
+    Next -->|"Reverse Proxy / Rewrite"| Go["Go 1.26 REST API\n(Clean Layered Architecture)"]
+    Go --> PG[("PostgreSQL 16/17\n+ 7 Immutability Triggers")]
+    Go -.->|"Opsional (Dokumen, Selfie, Slip PDF)"| S3["S3 / MinIO / Cloudflare R2\n(Private Buckets + SSE)"]
+    Go -.->|"Opsional (Aktivasi & Notifikasi)"| SMTP["SMTP TLS / Brevo / Mailpit"]
 ```
 
-**Penjelasan alur per langkah:**
-1. **Startup (`backend/cmd/api/main.go`):** Memuat konfigurasi `.env` → konek ke PostgreSQL (`store.Connect`) → menjalankan migrasi SQL dengan advisory lock (`store.Migrate`) → seed 6 role & 47 permission (`rbac.Seed`) → merakit seluruh modul di `server.New` → membuat Super Admin awal jika tabel `users` kosong (`BootstrapSuperAdmin`) → menjalankan HTTP server dengan graceful shutdown.
-2. **Next.js BFF (`frontend/src/proxy.ts` & `next.config.ts`):** Browser hanya berkomunikasi ke origin frontend (`http://localhost:3000`). Path `/api/v1/*` diteruskan ke Go backend via rewrite sehingga cookie `HttpOnly` tetap same-origin. Bila cookie `hris_access` (15 menit) habis tetapi `hris_refresh` masih ada, `proxy.ts` otomatis melakukan rotasi token sebelum merender Server Component.
-3. **Middleware Chain (`internal/httpx` & `internal/rbac`):**
-   - `RequestContext` membuat `request_id`, membaca IP klien (hanya percaya `X-Forwarded-For` dari proxy lokal/privat), dan `User-Agent`.
-   - `Recover` menangkap panic agar server tidak crash.
-   - `SecurityHeaders` menyisipkan `X-Content-Type-Options`, `X-Frame-Options`, `CSP`, `HSTS`.
-   - `OriginCheck` menolak request mutasi lintas origin (proteksi CSRF di atas `SameSite=Lax`).
-   - `rbac.Authenticate` memverifikasi JWT & *stage* sesi (`full`, `setup_2fa`, `pending_2fa`) lalu memuat `Principal` + daftar permission terbaru dari DB.
-   - `rbac.Require(permission)` mengecek pasangan `(permission_code, access_scope)`, menjalankan `ScopeResolver`, dan mencatat `ACCESS_DENIED` ke `audit_logs` bila ditolak.
-4. **Layered Module (`internal/admin`):**
-   - `handler/` hanya menangani HTTP (decode input, parse query/UUID, panggil service, tulis response JSON).
-   - `service/` menjalankan aturan bisnis (validasi, proteksi Super Admin/self-modify, penegakan scope `LIMITED`, pencabutan sesi, audit) tanpa tahu detail HTTP maupun SQL.
-   - `repository/` menjalankan SQL terparameter & transaksi (`WithTx`), sekaligus menulis audit log di dalam transaksi yang sama (`LogAudit`).
-   - `domain/` menjadi pusat kontrak (entity, DTO, validasi, error sentinel, interface `Repository` & `ActivationSender`) agar tidak ada *circular import*.
+- **BFF Same-Origin Pattern:** Browser hanya mengirim permintaan ke origin Next.js; path `/api/v1/*` diteruskan ke Go backend melalui `next.config.ts` sehingga cookie `HttpOnly` + `SameSite=Lax` + CSRF `OriginCheck` bekerja aman tanpa perlu mengekspor token ke `localStorage`.
+- **Clean Layered Backend:** Setiap modul domain (`auth`, `admin`, `org`, `employee`, `attendance`, `leave`, `payroll`, `report`) terpisah tegas menjadi `domain/` → `repository/` → `service/` → `handler/`.
 
-### B. Alur Autentikasi, Aktivasi Akun & 2FA
+---
 
-```mermaid
-flowchart TD
-    A["Admin buat user (PENDING_ACTIVATION)"] --> B["Generate token 256-bit -> simpan SHA-256 hash (48 jam)"]
-    B --> C["Kirim link aktivasi ke email (SMTP / Mailpit)"]
-    C --> D["User buka /activate: set password + setujui privasi UU PDP"]
-    D --> E{"Role requires_2fa?"}
-    E -- "Ya" --> F["Terbitkan sesi stage=setup_2fa -> /setup-2fa"]
-    E -- "Tidak" --> G["Akun ACTIVE -> login normal (/login)"]
-    F --> H["Scan QR TOTP -> Konfirmasi 6 digit -> Terima 8 recovery code"]
-    H --> I["Cabut sesi setup -> Terbitkan sesi stage=full -> /dashboard"]
+## Tech Stack
 
-    L["POST /auth/login"] --> M{"Cek lockout & Argon2id"}
-    M -- "Gagal 5x" --> N["Akun LOCKED 15 menit + Audit HIGH"]
-    M -- "Cocok & TOTP aktif" --> O["Cookie hris_pending (5m) -> POST /auth/2fa/verify"]
-    M -- "Cocok & wajib 2FA belum aktif" --> F
-    M -- "Cocok & non-2FA" --> I
-    O --> I
+| Lapisan | Teknologi |
+|---|---|
+| **Backend** | Go 1.26 (`net/http`), `pgx/v5`, `argon2`, `golang-jwt/v5`, `otp/totp`, `minio-go/v7`, `excelize/v2`, `fpdf` |
+| **Frontend** | Next.js 16.5 (App Router, Turbopack, `standalone`), React 19, TypeScript (strict), Tailwind CSS v4, Leaflet |
+| **Database** | PostgreSQL 16 / 17 (migrasi SQL forward-only tertanam via `embed.FS`, `pg_trgm`, advisory locks, 7 trigger immutability) |
+| **Storage & Mail** | MinIO / AWS S3 / Cloudflare R2 (opsional saat demo), SMTP TLS / Mailpit |
+| **Infra & CI** | Docker (distroless Go + Node 22 Alpine), Caddy TLS 1.3, GitHub Actions, k6 |
+
+---
+
+## Struktur Monorepo
+
+```text
+hris-platform/
+├── backend/
+│   ├── cmd/
+│   │   ├── api/                 # Server HTTP utama (+ flag -healthcheck untuk distroless)
+│   │   ├── seed/                # Seeder PT Ranah Nusantara (15 karyawan, 3 kantor, 3 periode payroll)
+│   │   ├── rotate-keys/         # CLI zero-downtime rotasi kunci enkripsi AES-256-GCM
+│   │   └── pdp-anonymize/       # CLI anonimisasi PII pasca-retensi pajak 10 tahun (UU PDP)
+│   ├── migrations/              # 10 migrasi SQL forward-only (0001 s.d. 0010)
+│   ├── internal/                # Modul domain: auth, admin, org, employee, attendance, leave, payroll, report, security, rbac, audit, server
+│   └── Dockerfile
+├── frontend/
+│   ├── src/
+│   │   ├── proxy.ts             # BFF auto-refresh token & route guard
+│   │   ├── lib/                 # API client (single-flight refresh), server guard, RBAC nav, tipe data
+│   │   ├── components/          # AppShell, Modal, Drawer, Peta Leaflet, UI primitives
+│   │   └── app/                 # /login (dengan akun demo), /activate, /setup-2fa, dan seluruh halaman (app)/
+│   └── Dockerfile
+├── deploy/
+│   ├── docker-compose.yml       # Stack lokal (PostgreSQL, MinIO, Mailpit)
+│   ├── docker-compose.prod.yml  # Stack produksi hardened (Caddy TLS 1.3 + Backend + Frontend)
+│   ├── Caddyfile
+│   └── backup/                  # Skrip backup & restore terenkripsi (.sh & .ps1)
+├── tests/load/                  # Skrip load test k6 (500 check-in & 500 payroll)
+├── docs/                        # PRD, SRS, ERD, API Spec, RBAC & UU PDP Spec, serta runbooks/
+├── .github/workflows/ci.yml     # Pipeline CI (Go test + race + govulncheck, Next.js build, Docker)
+├── DEPLOY.md                    # Panduan deploy gratis (Vercel + Render/Koyeb + Neon)
+└── .env.example
 ```
 
 ---
 
-## 3. Fitur yang Sudah Selesai (Fase 0 & Fase 1)
+## Akun Demo (Data PT Ranah Nusantara Teknologi)
 
-### Fase 0 — Fondasi, Autentikasi, RBAC & Audit Log
-- **Infrastruktur & Database:** Monorepo (`backend/`, `frontend/`, `docs/`, `deploy/`), Docker Compose (PostgreSQL 16, MinIO + 3 bucket privat + lifecycle 365 hari selfie, Mailpit), migrasi SQL otomatis + trigger append-only `audit_logs`, seeder 6 role bawaan & 47 permission granular.
-- **Autentikasi, Keamanan & UU PDP:** Argon2id (`64MB`, 3 iterasi, 2 paralel), JWT HS256 (15m) + refresh token rotation (7h) + reuse detection, aktivasi akun via email (token 256-bit SHA-256, 48 jam, persetujuan privasi UU PDP), 2FA TOTP wajib untuk role sensitif + 8 recovery code + reset 2FA oleh Super Admin, brute-force lockout 5× + rate limiting, CSRF `OriginCheck`, CSP headers, dan audit log masking rekursif.
+Setelah menjalankan seeder (`cmd/seed`), tersedia **6 akun peran RBAC** beserta 15 karyawan realistis di 3 kantor (Jakarta SCBD, Bandung, Surabaya), riwayat absensi 30 hari, antrean approval cuti/lembur/koreksi, dan 3 periode payroll (2 terkunci + 1 berjalan).
 
-### Fase 1 — Master Organisasi & Employee Management
-- **Migrasi DB (`0003_org_employee.sql`):** `departments`, `positions`, `office_locations`, `employees`, `employee_employments`, `employee_bank_accounts`, `employee_tax_profiles`, `employee_documents`, serta sequence `employee_code_seq`.
-- **Master Organisasi (`internal/org`):** CRUD Departemen (dengan deteksi siklus hierarki rekursif), Jabatan (grade/level), dan Lokasi Kantor (validasi koordinat GPS, radius geofence 10–5000 m, dan zona waktu IANA).
-- **Employee Management (`internal/employee`):**
-  - **Auto-Provisioning & Aktivasi Mandiri:** Menambah karyawan otomatis membuat akun `PENDING_ACTIVATION` dan mengirim tautan aktivasi via email. Hanya pemegang `system.manage` yang dapat menentukan role selain `EMPLOYEE`.
-  - **Scope RBAC Aktif (`rbac.NewPGEmployeeLookup`):** `ALL`, `DIRECT_REPORTS` (Manager hanya melihat bawahan langsung), `SELF` (karyawan hanya melihat dirinya dan hanya boleh ubah kontak/alamat), dan `LIMITED` (Finance melihat daftar/profil tanpa data pribadi non-esensial).
-  - **Pencarian NIK Tanpa Dekripsi:** Pencarian 16 digit menggunakan `BlindIndex` (HMAC-SHA256) pada `national_id_hash`.
-  - **Riwayat Pekerjaan (`employee_employments`):** Promosi, mutasi, dan perpanjangan PKWT dicatat kronologis dengan validasi tanggal efektif & anti-siklus atasan.
-  - **Offboarding (`PATCH /employees/{id}/status`):** Status terminal (`RESIGNED`, `TERMINATED`, `RETIRED`) langsung menonaktifkan akun login dan mencabut seluruh refresh token.
-  - **Rekening Bank, Pajak & BPJS Terenkripsi:** AES-256-GCM per-field dengan AAD (`employee_id + field`), setiap pembacaan & perubahan dicatat ke `audit_logs` (UU PDP).
-  - **Dokumen Privat (MinIO/S3):** Validasi *magic bytes* (PDF/JPG/PNG, maks 5 MB), penamaan object UUID acak, dan unduhan via Pre-signed URL 3 menit + audit log.
-  - **Import Excel Massal & Export Excel/PDF:** Template `.xlsx` siap unduh, mode `dry_run=true` (validasi baris per baris + cek duplikat DB & siklus atasan dalam file), commit atomik (`dry_run=false`) + pengiriman email aktivasi di latar belakang, serta export `.xlsx` (anti formula-injection) & `.pdf` sesuai filter dan scope.
+Password default seluruh akun demo: **`Password_123`** (dapat diubah via `SEED_PASSWORD`).
 
-### Endpoint API (`/api/v1`)
-| Grup | Endpoint | Deskripsi |
-|---|---|---|
-| **Health** | `GET /healthz` | Cek kesehatan API & koneksi database |
-| **Auth** | `POST /auth/login`, `/auth/2fa/verify`, `/auth/2fa/setup`, `/auth/2fa/confirm`, `/auth/activate`, `/auth/refresh`, `/auth/logout` | Siklus autentikasi, aktivasi email, 2FA, dan rotasi sesi |
-| **Profile** | `GET /auth/me`, `PATCH /auth/me/password` | Profil sesi aktif, permission, dan ubah password mandiri |
-| **Roles** | `GET /system/permissions`, `GET/POST /system/roles`, `GET/PUT/DELETE /system/roles/{id}` | Kelola matriks role, permission, scope, dan flag wajib 2FA |
-| **Users** | `GET/POST /system/users`, `POST /system/users/{id}/resend-activation`, `POST /system/users/{id}/reset-2fa`, `PATCH /system/users/{id}/status`, `PATCH /system/users/{id}/role` | Kelola akun user, kirim ulang aktivasi, reset 2FA, status, & role |
-| **Audit** | `GET /system/audit-logs` | Telusuri audit log (filter multi-kriteria + paginasi) |
-| **Organisasi** | `GET/POST /org/departments`, `PATCH /org/departments/{id}`, `GET/POST/PATCH /org/positions`, `GET/POST/PATCH /org/office-locations` | Master departemen (hierarki), jabatan, dan lokasi kantor geofence (`org.read` / `org.manage`) |
-| **Karyawan** | `GET /employees/me`, `GET/POST /employees`, `GET/PATCH /employees/{id}`, `POST /employees/{id}/resend-activation`, `GET/POST /employees/{id}/employments`, `PATCH /employees/{id}/status` | Profil, daftar tersaring scope, kirim ulang aktivasi oleh HR, riwayat pekerjaan, dan offboarding |
-| **Finansial & Dokumen** | `GET/PUT /employees/{id}/bank-tax`, `GET/POST /employees/{id}/documents`, `GET /employees/{id}/documents/{docId}/download`, `DELETE /employees/{id}/documents/{docId}` | Rekening/NPWP/PTKP/BPJS terenkripsi & dokumen privat S3 (termasuk soft-delete) |
-| **Import & Export** | `GET /employees/import/template`, `POST /employees/import?dry_run=true\|false`, `GET /employees/export?format=xlsx\|pdf` | Import massal dengan dry-run & export Excel/PDF |
+| Peran | Email | Nama | Cakupan Akses Utama |
+|---|---|---|---|
+| **Super Admin** | `admin@ranah.id` | Administrator Ranah | Role & izin, pengguna, audit log global, anonimisasi PII, Status Sistem |
+| **Director** | `direktur@ranah.id` | Hendra Wijaya | Dashboard & laporan eksekutif, persetujuan akhir payroll |
+| **HR Admin** | `hr@ranah.id` | Nadia Kusuma | Organisasi, karyawan, dokumen, absensi, cuti, approval tahap HR |
+| **Finance** | `finance@ranah.id` | Dimas Pratama | Komponen & struktur gaji, kalkulasi/verifikasi/lock payroll, CSV bank, PPh 21 & BPJS |
+| **Manager** | `manager@ranah.id` | Raka Mahendra | Data tim langsung, approval koreksi/lembur/cuti tahap Manager, delegasi |
+| **Karyawan** | `budi@ranah.id` | Budi Santoso | Check-in/out GPS, koreksi, lembur, cuti, slip gaji PDF, ekspor data pribadi UU PDP |
 
-### Antarmuka Web (Frontend Next.js)
-- **Publik & Auth:** `/login`, `/activate`, `/setup-2fa`
-- **Umum:** `/dashboard` (ringkasan keamanan + akses cepat per permission), `/profile` (kartu data kepegawaian sendiri via `/employees/me`, status 2FA, ubah password)
-- **SDM (Fase 1):** `/organization` (tab Departemen, Jabatan, Lokasi Kantor), `/employees` (pencarian + NIK, multi-filter, export Excel/PDF), `/employees/new`, `/employees/[id]` (tab Profil, Pekerjaan & Kontrak, Rekening & Pajak ter-masking, Dokumen + badge kedaluwarsa, modal Offboarding), `/employees/import` (template, dry-run preview, commit)
-- **Administrasi:** `/admin/users`, `/admin/roles`, `/admin/audit-logs`
+> Pada halaman `/login`, kartu **Akun Demo** muncul saat `NEXT_PUBLIC_DEMO_MODE` tidak bernilai `"false"`. Untuk produksi perusahaan nyata, pastikan `NEXT_PUBLIC_DEMO_MODE=false` dan jalankan aplikasi tanpa `--demo-mode` agar kewajiban 2FA tetap aktif.
 
 ---
 
-## 4. Evaluasi Best Practice & Scalability (Status Saat Ini)
+## Menjalankan Secara Lokal
 
-### Yang Sudah Baik
-- **Keamanan berlapis (Defense in Depth):** Argon2id, AES-256-GCM dengan key rotation (`key_version`), JWT pendek + refresh rotation + reuse detection, CSRF origin check, CSP headers, 100% parameterized SQL, dan audit append-only.
-- **Modular & testable (`internal/auth`, `internal/admin`, `internal/org`, `internal/employee`):** Seluruh modul backend memakai pemisahan seragam `domain` / `repository` / `service` / `handler` + `module.go` sehingga bisnis logic independen dari HTTP & SQL, teruji lewat unit test cepat tanpa DB, serta integration test end-to-end (`phase0_test.go`, `phase1_test.go`).
-
-### Catatan & Area yang Perlu Ditingkatkan
-| Area | Kondisi Saat Ini | Rekomendasi (Fase Berikutnya / Sebelum Produksi) |
-|---|---|---|
-| **Rate Limiter** | In-memory (`httpx.RateLimiter`), goroutine `time.Tick` tanpa stop channel | Cocok untuk 1 instance (<500 user). Ganti ke Redis/PostgreSQL bila multi-instance, dan tambahkan `context`/stop channel |
-| **Email & Background Job** | SMTP sinkron tanpa TLS/auth (cukup untuk Mailpit lokal) | Tambahkan konfigurasi SMTP TLS/auth + pindahkan pengiriman email ke background queue (River) |
-| **Caching Permission RBAC** | `rbac.Loader` query DB di setiap request | Aman untuk <500 user & perubahan langsung berlaku. Tambahkan cache TTL singkat + invalidasi bila trafik membesar |
-| **DB Role Separation** | Append-only `audit_logs` dijaga trigger DB | Di Fase 5 (deploy), buat DB user aplikasi khusus dengan hak `INSERT/SELECT` saja pada `audit_logs` |
-| **CI/CD & Testing** | Baru ada Go unit & integration test; `frontend/Dockerfile`, ESLint/golangci-lint, dan CI workflow belum dibuat | Tambahkan `frontend/Dockerfile`, linter config, E2E frontend, dan GitHub Actions CI sebelum masuk produksi |
-
-### Deviasi Minor dari Dokumen Desain
-- Menambahkan kolom `audit_logs.severity`, `users.full_name`, dan `users.totp_last_step` di luar ERD awal untuk prioritas audit, tampilan nama, dan proteksi anti-replay TOTP.
-- Mengizinkan nilai `LIMITED` pada constraint `role_permissions.access_scope` agar selaras dengan matriks di dokumen spesifikasi RBAC.
-- Endpoint mutasi `/org/office-locations` menggunakan permission `org.manage` (sehingga baik Super Admin maupun HR dapat mengelola lokasi kantor bersama departemen & jabatan).
-
----
-
-## 5. Menjalankan Secara Lokal
-
-**Prasyarat:** Go 1.26+, Node 22+, Docker Desktop.
+**Prasyarat:** Go 1.26+, Node.js 22+, Docker Desktop (atau PostgreSQL 16/17 lokal).
 
 ```bash
-cp .env.example .env                                    # ganti rahasia untuk environment non-lokal
+# 1. Salin konfigurasi contoh
+cp .env.example .env
+
+# 2. Nyalakan PostgreSQL, MinIO, dan Mailpit lokal
 docker compose -f deploy/docker-compose.yml --env-file .env up -d
 
-cd backend && go run ./cmd/api                          # migrasi + seed + Super Admin awal otomatis
-cd backend && go run ./cmd/seed                         # (opsional) isi data demo departemen, jabatan, kantor, user & karyawan
-cd frontend && npm install && npm run dev               # http://localhost:3000
+# 3. Isi data demo realistis (tambahkan --demo-mode agar semua role bisa login 1-klik tanpa 2FA)
+cd backend
+go run ./cmd/seed --demo-mode
+
+# 4. Jalankan Go REST API (port 8080)
+go run ./cmd/api
 ```
 
-- **Login pertama:** gunakan `BOOTSTRAP_ADMIN_EMAIL` / `BOOTSTRAP_ADMIN_PASSWORD` dari `.env` (otomatis diarahkan ke `/setup-2fa`), atau jalankan `go run ./cmd/seed` lalu login dengan salah satu akun demo (`admin@ranah.id`, `direktur@ranah.id`, `hr@ranah.id`, `finance@ranah.id`, `manager@ranah.id`, `budi@ranah.id`, `siti@ranah.id`) dengan password default **`Password_123`**.
-- **Mailpit UI:** <http://localhost:8025> (untuk melihat email aktivasi).
-- **MinIO Console:** <http://localhost:9001>.
+Di terminal kedua, jalankan frontend Next.js (port 3000):
 
-### Menjalankan Tes
+```bash
+cd frontend
+npm install
+npm run dev
+```
+
+Akses aplikasi di **<http://localhost:3000>** (Mailpit UI: <http://localhost:8025>, MinIO Console: <http://localhost:9001>).
+
+---
+
+## Pengujian & Benchmark Performa (Terverifikasi di PostgreSQL 17)
 
 ```bash
 # Unit test cepat (tanpa database)
-cd backend && go test ./internal/admin/... ./internal/auth/... ./internal/org/... ./internal/employee/... -v
+cd backend && go test ./internal/... -count=1
 
-# Full integration test DoD Fase 0 & Fase 1 (PERINGATAN: schema `public` DB target akan dihapus & dibuat ulang)
+# Suite integrasi penuh Fase 0–5 + OWASP Top 10 + UU PDP & Rotasi Kunci
 cd backend
 TEST_DATABASE_URL="postgres://hris:hris_dev_password@localhost:5432/hris_test?sslmode=disable" \
-  go test ./... -count=1 -v
+  go test -count=1 ./...
+
+# Benchmark beban 500 karyawan (SRS NFR-001 & NFR-002)
+RUN_LOAD_TEST=1 TEST_DATABASE_URL="postgres://hris:hris_dev_password@localhost:5432/hris_test?sslmode=disable" \
+  go test -v -timeout 5m -run TestPhase5Load ./internal/server
 ```
+
+| Skenario Uji | Target SRS | Hasil Terukur (PG 17) |
+|---|---|---|
+| **500 Concurrent Check-in** (puncak 08:00 WIB) | P95 `< 500 ms`, 0% 5xx | **P50 30 ms · P95 374 ms · 472 req/s · 0% error** |
+| **Batch Payroll 502 Karyawan** (BPJS + PPh 21 TER/Gross-Up) | `< 15 detik`, selisih Rp 0 | **637 ms** (selisih Rp 0) |
+| **Lock & Publish 502 PDF Slip Gaji** | `< 30 detik` | **578 ms** (502/502 PDF valid + SHA-256) |
+| **200 Concurrent Mixed Reads Lintas Peran** | P95 `< 500 ms`, 0% 5xx | **P50 38 ms · P95 182 ms · 0% error** |
+| **Live Encrypted Backup & Restore Drill** | RPO ≤ 24 jam, RTO ≤ 4 jam | **Backup 3,5 dtk · Restore + cek 7 trigger 3,9 dtk** |
+
+---
+
+## Deployment & Dokumentasi
+
+- **Deploy Gratis (Vercel + Render/Koyeb + Neon):** lihat **[DEPLOY.md](DEPLOY.md)**.
+- **Deploy Produksi VPS / Cloud Indonesia (Docker + Caddy TLS 1.3):** lihat [docs/runbooks/go-live-checklist.md](docs/runbooks/go-live-checklist.md).
+- **Panduan UAT & Parallel Run Payroll:** lihat [docs/runbooks/uat-test-script.md](docs/runbooks/uat-test-script.md).
+- **SOP Respons Insiden UU PDP (3×24 Jam):** lihat [docs/runbooks/incident-response-uu-pdp.md](docs/runbooks/incident-response-uu-pdp.md).
+- **Spesifikasi Lengkap (PRD, SRS, ERD, API, RBAC & UU PDP):** lihat folder [docs/](docs/).

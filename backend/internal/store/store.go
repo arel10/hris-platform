@@ -5,14 +5,40 @@ import (
 	"fmt"
 	"io/fs"
 	"log/slog"
+	"net"
 	"sort"
 	"strings"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
 const startupLockID int64 = 727274001
+
+func isTransactionPoolerHost(host string) bool {
+	return strings.Contains(strings.ToLower(host), "-pooler.")
+}
+
+// lookupHostPreferIPv4 mengurutkan hasil DNS agar alamat IPv4 dicoba lebih dulu sebelum IPv6.
+// Ini mencegah pgx menggantung di jaringan/ISP dengan rute IPv6 terputus (seperti menuju Neon AWS Singapore),
+// sambil tetap menjaga kompatibilitas penuh pada lingkungan IPv6-only.
+func lookupHostPreferIPv4(ctx context.Context, host string) ([]string, error) {
+	addrs, err := net.DefaultResolver.LookupHost(ctx, host)
+	if err != nil {
+		return nil, err
+	}
+	v4 := make([]string, 0, len(addrs))
+	v6 := make([]string, 0, len(addrs))
+	for _, a := range addrs {
+		if ip := net.ParseIP(a); ip != nil && ip.To4() != nil {
+			v4 = append(v4, a)
+		} else {
+			v6 = append(v6, a)
+		}
+	}
+	return append(v4, v6...), nil
+}
 
 func Connect(ctx context.Context, url string) (*pgxpool.Pool, error) {
 	return ConnectWithPool(ctx, url, 0, 0)
@@ -36,7 +62,14 @@ func ConnectWithPool(ctx context.Context, url string, minConns, maxConns int32) 
 		cfg.MaxConns = 20
 	}
 	if cfg.ConnConfig.ConnectTimeout == 0 {
-		cfg.ConnConfig.ConnectTimeout = 5 * time.Second
+		// 20 detik agar cold-start serverless PostgreSQL (mis. Neon scale-to-zero) + TLS + channel_binding tidak mudah timeout.
+		cfg.ConnConfig.ConnectTimeout = 20 * time.Second
+	}
+	cfg.ConnConfig.LookupFunc = lookupHostPreferIPv4
+	isPooler := isTransactionPoolerHost(cfg.ConnConfig.Host)
+	if isPooler {
+		// PgBouncer transaction pooling (Neon -pooler): gunakan QueryExecModeExec agar tidak bentrok prepared statement antar sesi.
+		cfg.ConnConfig.DefaultQueryExecMode = pgx.QueryExecModeExec
 	}
 	if cfg.ConnConfig.RuntimeParams == nil {
 		cfg.ConnConfig.RuntimeParams = map[string]string{}
@@ -44,22 +77,24 @@ func ConnectWithPool(ctx context.Context, url string, minConns, maxConns int32) 
 	if _, ok := cfg.ConnConfig.RuntimeParams["statement_timeout"]; !ok {
 		cfg.ConnConfig.RuntimeParams["statement_timeout"] = "30000"
 	}
-	if _, ok := cfg.ConnConfig.RuntimeParams["idle_in_transaction_session_timeout"]; !ok {
-		cfg.ConnConfig.RuntimeParams["idle_in_transaction_session_timeout"] = "60000"
+	if !isPooler {
+		if _, ok := cfg.ConnConfig.RuntimeParams["idle_in_transaction_session_timeout"]; !ok {
+			cfg.ConnConfig.RuntimeParams["idle_in_transaction_session_timeout"] = "60000"
+		}
 	}
 	cfg.MaxConnLifetime = 30 * time.Minute
 	cfg.MaxConnIdleTime = 5 * time.Minute
 	cfg.HealthCheckPeriod = time.Minute
 
-	connectCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	connectCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
 	pool, err := pgxpool.NewWithConfig(connectCtx, cfg)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("inisialisasi pool database (%s): %w", cfg.ConnConfig.Host, err)
 	}
 	if err := pool.Ping(connectCtx); err != nil {
 		pool.Close()
-		return nil, err
+		return nil, fmt.Errorf("koneksi database ke %s gagal (pastikan port 5432 tidak diblokir firewall/ISP dan compute Neon aktif): %w", cfg.ConnConfig.Host, err)
 	}
 	return pool, nil
 }
@@ -67,6 +102,10 @@ func ConnectWithPool(ctx context.Context, url string, minConns, maxConns int32) 
 // WithStartupLock menjalankan inisialisasi (migrasi, seed RBAC, bootstrap super admin) secara eksklusif
 // lintas replika menggunakan pg_advisory_lock.
 func WithStartupLock(ctx context.Context, pool *pgxpool.Pool, fn func() error) error {
+	if isTransactionPoolerHost(pool.Config().ConnConfig.Host) {
+		// Session-level pg_advisory_lock tidak aman pada PgBouncer transaction pooling (-pooler).
+		return fn()
+	}
 	conn, err := pool.Acquire(ctx)
 	if err != nil {
 		return err
@@ -89,11 +128,13 @@ func Migrate(ctx context.Context, pool *pgxpool.Pool, migrations fs.FS) error {
 	}
 	defer conn.Release()
 
-	const migrateLockID int64 = 727274002
-	if _, err := conn.Exec(ctx, `SELECT pg_advisory_lock($1)`, migrateLockID); err != nil {
-		return err
+	if !isTransactionPoolerHost(pool.Config().ConnConfig.Host) {
+		const migrateLockID int64 = 727274002
+		if _, err := conn.Exec(ctx, `SELECT pg_advisory_lock($1)`, migrateLockID); err != nil {
+			return err
+		}
+		defer conn.Exec(context.Background(), `SELECT pg_advisory_unlock($1)`, migrateLockID)
 	}
-	defer conn.Exec(context.Background(), `SELECT pg_advisory_unlock($1)`, migrateLockID)
 
 	if _, err := conn.Exec(ctx, `CREATE TABLE IF NOT EXISTS schema_migrations (
 		version TEXT PRIMARY KEY, applied_at TIMESTAMPTZ NOT NULL DEFAULT NOW())`); err != nil {

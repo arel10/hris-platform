@@ -47,6 +47,7 @@ Verifikasi seluruh variabel wajib sebelum menyalakan stack:
 - [ ] `TRUSTED_PROXIES` diset ke CIDR subnet Docker/Load Balancer produksi (mis. `172.16.0.0/12`)
 - [ ] `SMTP_TLS_MODE=required` dengan domain pengirim sudah terkonfigurasi **SPF, DKIM, dan DMARC**
 - [ ] `S3_USE_SSL=true`, `S3_PUBLIC_USE_SSL=true`, `S3_SSE=AES256`, `S3_BUCKET_PAYSLIPS=hris-payslips`
+- [ ] `NEXT_PUBLIC_DEMO_MODE=false` pada build frontend (mematikan kartu Akun Demo di halaman `/login`)
 - [ ] Simpan salinan terenkripsi `ENCRYPTION_KEYS`, `BLIND_INDEX_KEY`, dan `BACKUP_ENCRYPTION_KEY` di brankas rahasia perusahaan (mis. Password Manager perusahaan / KMS terpisah dari server).
 
 ---

@@ -227,15 +227,52 @@ export interface PayrollTrendPoint {
   total_company_cost: number;
 }
 
+export interface DashboardPeriodCard {
+  id: string;
+  period_code: string;
+  name: string;
+  status: PeriodStatus;
+  payment_date: string;
+  total_employees: number;
+  total_gross: number;
+  total_net: number;
+  total_company_cost: number;
+}
+
 export interface DashboardResponse {
   generated_at: string;
   today_date: string;
+  admin?: {
+    total_users: number;
+    active_users: number;
+    pending_activation_users: number;
+    locked_users: number;
+    disabled_users: number;
+    totp_enabled_users: number;
+    totp_required_missing: number;
+    total_roles: number;
+    high_audit_24h: number;
+    recent_high_audits: Array<{
+      id: string;
+      action: string;
+      entity_type: string;
+      severity: string;
+      actor_email: string;
+      created_at: string;
+    }>;
+  } | null;
   employee?: {
     today_status: string;
     check_in_at?: string | null;
     check_out_at?: string | null;
     annual_leave_remaining: number;
     active_requests: number;
+    pending_leaves: number;
+    pending_corrections: number;
+    pending_overtimes: number;
+    month_present_days: number;
+    month_late_days: number;
+    month_overtime_hours: number;
     latest_payslip?: {
       id: string;
       period_code: string;
@@ -243,6 +280,11 @@ export interface DashboardResponse {
       payment_date: string;
       net_take_home_pay: number;
     } | null;
+    upcoming_holidays: Array<{
+      holiday_date: string;
+      name: string;
+      holiday_type: string;
+    }>;
   } | null;
   manager?: {
     team_size: number;
@@ -251,40 +293,53 @@ export interface DashboardResponse {
     on_leave_today: number;
     not_checked_in: number;
     active_delegation: boolean;
+    pending_leaves: number;
+    pending_corrections: number;
+    pending_overtimes: number;
+    team_members: Array<{
+      employee_id: string;
+      employee_code: string;
+      full_name: string;
+      position_title: string;
+      today_status: string;
+      work_mode?: string;
+      check_in_at?: string | null;
+    }>;
   } | null;
   hr?: {
     active_headcount: number;
     permanent_count: number;
     pkwt_count: number;
+    probation_count: number;
     expiring_pkwt_30d: number;
+    expiring_pkwt_60d: number;
     present_today: number;
     attendance_rate_pct: number;
     pending_anomalies: number;
     pending_hr_leaves: number;
+    expiring_contracts: Array<{
+      employee_id: string;
+      employee_code: string;
+      full_name: string;
+      department_name: string;
+      position_title: string;
+      end_date: string;
+      days_remaining: number;
+    }>;
+    department_headcount: Array<{
+      department_name: string;
+      active_count: number;
+    }>;
   } | null;
   payroll?: {
-    active_period?: {
-      id: string;
-      period_code: string;
-      name: string;
-      status: PeriodStatus;
-      payment_date: string;
-      total_employees: number;
-      total_gross: number;
-      total_net: number;
-      total_company_cost: number;
-    } | null;
-    awaiting_approval?: {
-      id: string;
-      period_code: string;
-      name: string;
-      status: PeriodStatus;
-      payment_date: string;
-      total_employees: number;
-      total_net: number;
-    } | null;
+    active_period?: DashboardPeriodCard | null;
+    awaiting_verification?: DashboardPeriodCard | null;
+    awaiting_approval?: DashboardPeriodCard | null;
+    awaiting_lock?: DashboardPeriodCard | null;
     variance_net_pct?: number | null;
     pending_adjustments: number;
+    missing_bank_count: number;
+    missing_salary_count: number;
     trend: PayrollTrendPoint[];
   } | null;
   director?: {

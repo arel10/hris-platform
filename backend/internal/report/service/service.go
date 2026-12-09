@@ -51,6 +51,13 @@ func (s *Service) Dashboard(ctx context.Context, p *rbac.Principal) (*domain.Das
 		TodayDate:   todayISO,
 	}
 
+	if p.ScopeFor("system.manage") == rbac.ScopeAll {
+		if adminCard, err := s.repo.AdminDashboard(ctx); err == nil {
+			res.Admin = adminCard
+		} else {
+			slog.Error("gagal memuat dashboard admin", "err", err)
+		}
+	}
 	if p.EmployeeID != nil {
 		if empCard, err := s.repo.EmployeeDashboard(ctx, *p.EmployeeID, todayISO, now.Year()); err == nil {
 			res.Employee = empCard

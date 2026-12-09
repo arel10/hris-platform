@@ -369,10 +369,67 @@ func TestPhase4DoD(t *testing.T) {
 		t.Fatalf("Manager HRReport hanya boleh melihat 1 bawahan langsung (Budi), dapat %v", got)
 	}
 
-	empAC.do("GET", "/reports/dashboard", "").expect(t, 200)
-	hrC.do("GET", "/reports/dashboard", "").expect(t, 200)
-	finC.do("GET", "/reports/dashboard", "").expect(t, 200)
-	dirC.do("GET", "/reports/dashboard", "").expect(t, 200)
+	// Verifikasi dashboard berbasis role (isolasi RBAC + kelengkapan metrik 6 peran)
+	empDash := empAC.do("GET", "/reports/dashboard", "")
+	empDash.expect(t, 200)
+	empData := empDash.body["data"].(map[string]any)
+	if empData["employee"] == nil || empData["admin"] != nil || empData["hr"] != nil || empData["payroll"] != nil || empData["director"] != nil || empData["manager"] != nil {
+		t.Fatalf("EMPLOYEE dashboard harus hanya memuat bagian employee, dapat keys=%+v", empData)
+	}
+	if empData["employee"].(map[string]any)["latest_payslip"] == nil {
+		t.Fatalf("EMPLOYEE dashboard harus memuat latest_payslip Budi")
+	}
+
+	mgrDash := mgrC.do("GET", "/reports/dashboard", "")
+	mgrDash.expect(t, 200)
+	mgrData := mgrDash.body["data"].(map[string]any)
+	if mgrData["manager"] == nil || mgrData["employee"] == nil || mgrData["admin"] != nil || mgrData["hr"] != nil || mgrData["payroll"] != nil || mgrData["director"] != nil {
+		t.Fatalf("MANAGER dashboard hanya boleh memuat manager+employee, dapat keys=%+v", mgrData)
+	}
+	if members := mgrData["manager"].(map[string]any)["team_members"].([]any); len(members) != 1 {
+		t.Fatalf("MANAGER dashboard harus menampilkan 1 anggota tim (Budi), dapat %d", len(members))
+	}
+
+	hrDash := hrC.do("GET", "/reports/dashboard", "")
+	hrDash.expect(t, 200)
+	hrData := hrDash.body["data"].(map[string]any)
+	if hrData["hr"] == nil || hrData["admin"] != nil || hrData["payroll"] != nil || hrData["director"] != nil {
+		t.Fatalf("HR dashboard harus memuat hr tanpa admin/payroll/director, dapat keys=%+v", hrData)
+	}
+	if depts := hrData["hr"].(map[string]any)["department_headcount"].([]any); len(depts) == 0 {
+		t.Fatalf("HR dashboard harus memuat komposisi departemen aktif")
+	}
+
+	finDash := finC.do("GET", "/reports/dashboard", "")
+	finDash.expect(t, 200)
+	finData := finDash.body["data"].(map[string]any)
+	if finData["payroll"] == nil || finData["admin"] != nil || finData["hr"] != nil || finData["director"] != nil {
+		t.Fatalf("FINANCE dashboard harus memuat payroll tanpa admin/hr/director, dapat keys=%+v", finData)
+	}
+	if trend := finData["payroll"].(map[string]any)["trend"].([]any); len(trend) < 2 {
+		t.Fatalf("FINANCE dashboard harus memuat tren >=2 periode payroll, dapat %d", len(trend))
+	}
+
+	dirDash := dirC.do("GET", "/reports/dashboard", "")
+	dirDash.expect(t, 200)
+	dirData := dirDash.body["data"].(map[string]any)
+	if dirData["director"] == nil || dirData["hr"] == nil || dirData["payroll"] == nil || dirData["admin"] != nil {
+		t.Fatalf("DIRECTOR dashboard harus memuat director+hr+payroll tanpa admin, dapat keys=%+v", dirData)
+	}
+
+	admDash := admin.do("GET", "/reports/dashboard", "")
+	admDash.expect(t, 200)
+	admData := admDash.body["data"].(map[string]any)
+	if admData["admin"] == nil {
+		t.Fatalf("SUPER_ADMIN dashboard harus memuat bagian admin")
+	}
+	admCard := admData["admin"].(map[string]any)
+	if admCard["total_users"].(float64) < 5 || admCard["total_roles"].(float64) < 6 {
+		t.Fatalf("SUPER_ADMIN dashboard statistik user/role tidak lengkap: %+v", admCard)
+	}
+	if _, ok := admCard["recent_high_audits"].([]any); !ok {
+		t.Fatalf("SUPER_ADMIN dashboard harus memuat recent_high_audits array")
+	}
 
 	hrC.do("GET", "/reports/hr?year=2026", "").expect(t, 200)
 	hrC.do("GET", "/reports/payroll?year=2026", "").expect(t, 403)

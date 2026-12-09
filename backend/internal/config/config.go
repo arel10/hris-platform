@@ -78,6 +78,10 @@ func Load() (*Config, error) {
 	if env == "production" {
 		defaultTLSMode = "required"
 	}
+	defaultHTTPAddr := ":8080"
+	if port := strings.TrimSpace(os.Getenv("PORT")); port != "" {
+		defaultHTTPAddr = ":" + strings.TrimPrefix(port, ":")
+	}
 	defaultS3Endpoint := "localhost:9000"
 	if env == "production" {
 		defaultS3Endpoint = ""
@@ -88,7 +92,7 @@ func Load() (*Config, error) {
 	}
 	c := &Config{
 		Env:                  env,
-		HTTPAddr:             get("HTTP_ADDR", ":8080"),
+		HTTPAddr:             get("HTTP_ADDR", defaultHTTPAddr),
 		DatabaseURL:          get("DATABASE_URL", "postgres://hris:hris_dev_password@localhost:5432/hris?sslmode=disable"),
 		CookieDomain:         get("COOKIE_DOMAIN", ""),
 		FrontendURL:          strings.TrimRight(get("FRONTEND_URL", "http://localhost:3000"), "/"),

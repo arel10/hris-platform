@@ -33,6 +33,7 @@ interface Props {
   canManage: boolean;
   canRequestCorrection: boolean;
   canRequestOvertime: boolean;
+  initialOnlyReview?: boolean;
 }
 
 export function AttendanceClient({
@@ -41,6 +42,7 @@ export function AttendanceClient({
   canManage,
   canRequestCorrection,
   canRequestOvertime,
+  initialOnlyReview = false,
 }: Props) {
   const canReadList = readScope !== "NONE";
   const showEmployeeCol = readScope !== "SELF";
@@ -57,7 +59,7 @@ export function AttendanceClient({
   const [to, setTo] = useState(() => localDateISO(0));
   const [status, setStatus] = useState("");
   const [workMode, setWorkMode] = useState("");
-  const [onlyReview, setOnlyReview] = useState(false);
+  const [onlyReview, setOnlyReview] = useState(initialOnlyReview);
   const [q, setQ] = useState("");
   const debouncedQ = useDebouncedValue(q, 250);
 

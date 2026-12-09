@@ -42,7 +42,11 @@ func main() {
 func runHealthcheck() error {
 	addr := strings.TrimSpace(os.Getenv("HTTP_ADDR"))
 	if addr == "" {
-		addr = ":8080"
+		if port := strings.TrimSpace(os.Getenv("PORT")); port != "" {
+			addr = ":" + strings.TrimPrefix(port, ":")
+		} else {
+			addr = ":8080"
+		}
 	}
 	host, port, err := net.SplitHostPort(addr)
 	if err != nil {

@@ -1,15 +1,40 @@
-# ---- Secrets & environment (jangan pernah di-commit) ----
+# ==============================================================================
+# Ranah HRIS Platform — .gitignore
+# Pastikan file rahasia, backup database, build artifact, dan tooling lokal
+# TIDAK PERNAH ikut ter-push ke GitHub.
+# ==============================================================================
+
+# ---- 1. Secrets, kredensial & file environment (WAJIB TIDAK DI-PUSH) ----
 .env
 .env.*
 !.env.example
+prod.env
+backup.env
 *.pem
 *.key
+*.crt
+*.p12
+*.pfx
 secrets/
+.secrets/
 
-# ---- Node / Next.js (frontend) ----
+# ---- 2. Backup database, arsip terenkripsi & dump SQL ----
+backups/
+tmp-backups/
+*.dump
+*.dump.enc
+*.dump.enc.sha256
+*.sql.gz
+*.sql.zst
+*.bak
+*.sqlite
+*.db
+
+# ---- 3. Node.js, Next.js & Vercel (frontend) ----
 node_modules/
 .next/
 out/
+.vercel/
 next-env.d.ts
 *.tsbuildinfo
 npm-debug.log*
@@ -18,9 +43,13 @@ yarn-error.log*
 pnpm-debug.log*
 .pnpm-store/
 coverage/
+.turbo/
 
-# ---- Go (backend) ----
+# ---- 4. Go binaries, build output & test artifacts (backend) ----
 backend/bin/
+backend/dist/
+dist/
+tmp/
 *.exe
 *.exe~
 *.dll
@@ -28,28 +57,33 @@ backend/bin/
 *.dylib
 *.test
 *.out
+coverage.txt
+coverage.html
 go.work
 go.work.sum
 
-# ---- Data lokal & scratch ----
-.scratch-pg/
+# ---- 5. Load testing token & output sensitif sementara ----
+tests/load/tokens*.json
+tests/load/*_results.json
+
+# ---- 6. Data lokal Docker, scratch DB & tooling AI/agent lokal ----
+.agents/
 .taste-skill/
+.scratch-pg/
 pgdata/
 miniodata/
-*.sql.gz
-*.dump
-*.bak
 
-# ---- Logs ----
+# ---- 7. Logs ----
 *.log
 logs/
 
-# ---- IDE / OS ----
+# ---- 8. IDE, Editor & OS ----
 .vscode/*
 !.vscode/extensions.json
 .idea/
 *.swp
 *.swo
+*~
 .DS_Store
 Thumbs.db
 desktop.ini

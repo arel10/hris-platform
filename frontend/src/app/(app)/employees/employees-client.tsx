@@ -32,6 +32,7 @@ interface Props {
   canImport: boolean;
   canExport: boolean;
   canAssignRole: boolean;
+  initialStatus?: string;
 }
 
 const EMPTY_FILTERS = {
@@ -57,13 +58,20 @@ const SCOPE_HINT: Partial<Record<Scope, string>> = {
   LIMITED: "Akses terbatas: kolom kontak pribadi disembunyikan sesuai kebijakan privasi.",
 };
 
-export function EmployeesClient({ readScope, canCreate, canImport, canExport, canAssignRole }: Props) {
+export function EmployeesClient({
+  readScope,
+  canCreate,
+  canImport,
+  canExport,
+  canAssignRole,
+  initialStatus = "",
+}: Props) {
   const router = useRouter();
   const [items, setItems] = useState<EmployeeListItem[]>([]);
   const [depts, setDepts] = useState<Department[]>([]);
   const [positions, setPositions] = useState<Position[]>([]);
   const [offices, setOffices] = useState<OfficeLocation[]>([]);
-  const [filters, setFilters] = useState(EMPTY_FILTERS);
+  const [filters, setFilters] = useState(() => ({ ...EMPTY_FILTERS, status: initialStatus }));
   const debouncedQ = useDebouncedValue(filters.q, 250);
   const [page, setPage] = useState(1);
   const [pages, setPages] = useState(1);

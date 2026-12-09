@@ -3,9 +3,17 @@ import { can, scopeOf } from "@/lib/types";
 import { EmployeesClient } from "./employees-client";
 import { SelfEmployeeClient } from "./self-employee-client";
 
-export default async function EmployeesPage() {
+const VALID_STATUSES = new Set(["ACTIVE", "PROBATION", "ON_LEAVE", "RESIGNED", "TERMINATED", "RETIRED"]);
+
+export default async function EmployeesPage({
+  searchParams,
+}: {
+  searchParams: Promise<{ status?: string }>;
+}) {
   const me = await requireMe("employee.read");
   const readScope = scopeOf(me, "employee.read");
+  const sp = await searchParams;
+  const initialStatus = sp.status && VALID_STATUSES.has(sp.status) ? sp.status : "";
 
   // Karyawan dengan scope SELF langsung melihat halaman pribadi "Data Saya" sesuai izin yang diberikan.
   if (readScope === "SELF") {
@@ -30,6 +38,7 @@ export default async function EmployeesPage() {
       canImport={scopeOf(me, "employee.import") === "ALL"}
       canExport={can(me, "employee.export")}
       canAssignRole={can(me, "system.manage")}
+      initialStatus={initialStatus}
     />
   );
 }

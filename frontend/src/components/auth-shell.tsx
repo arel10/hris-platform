@@ -40,12 +40,13 @@ interface AuthShellProps {
   eyebrow?: string;
   children: React.ReactNode;
   footerNote?: string;
+  belowCard?: React.ReactNode;
 }
 
-export function AuthShell({ title, subtitle, eyebrow, children, footerNote }: AuthShellProps) {
+export function AuthShell({ title, subtitle, eyebrow, children, footerNote, belowCard }: AuthShellProps) {
   return (
     <div className="flex min-h-screen flex-col items-center justify-center bg-canvas px-4 py-10 sm:px-6">
-      <div className="enter-up w-full max-w-[420px]">
+      <div className="enter-up w-full max-w-[440px]">
         {/* Brand identity */}
         <div className="mb-7 flex flex-col items-center text-center">
           <div className="flex items-center gap-3">
@@ -77,6 +78,8 @@ export function AuthShell({ title, subtitle, eyebrow, children, footerNote }: Au
 
           <div className="mt-6">{children}</div>
         </main>
+
+        {belowCard && <div className="mt-4">{belowCard}</div>}
 
         {/* Quiet footer */}
         {footerNote && (

@@ -31,8 +31,50 @@ func (r *Postgres) LogAudit(ctx context.Context, e audit.Entry) error {
 	return r.audit.Log(ctx, r.pool, e)
 }
 
+func (r *Postgres) AdminDashboard(ctx context.Context) (*domain.AdminDashboard, error) {
+	out := &domain.AdminDashboard{RecentHighAudits: make([]domain.RecentAuditItem, 0)}
+	if err := r.pool.QueryRow(ctx, `
+		SELECT
+			COUNT(*)::int,
+			COUNT(*) FILTER (WHERE u.status = 'ACTIVE')::int,
+			COUNT(*) FILTER (WHERE u.status = 'PENDING_ACTIVATION')::int,
+			COUNT(*) FILTER (WHERE u.status = 'LOCKED')::int,
+			COUNT(*) FILTER (WHERE u.status = 'DISABLED')::int,
+			COUNT(*) FILTER (WHERE u.status = 'ACTIVE' AND u.totp_enabled = true)::int,
+			COUNT(*) FILTER (WHERE u.status = 'ACTIVE' AND r.requires_2fa = true AND u.totp_enabled = false)::int
+		FROM users u
+		JOIN roles r ON r.id = u.role_id`).Scan(
+		&out.TotalUsers, &out.ActiveUsers, &out.PendingActivationUsers, &out.LockedUsers,
+		&out.DisabledUsers, &out.TOTPEnabledUsers, &out.TOTPRequiredMissing,
+	); err != nil {
+		return nil, err
+	}
+	_ = r.pool.QueryRow(ctx, `SELECT COUNT(*)::int FROM roles`).Scan(&out.TotalRoles)
+	_ = r.pool.QueryRow(ctx, `SELECT COUNT(*)::int FROM audit_logs WHERE severity = 'HIGH' AND created_at >= NOW() - INTERVAL '24 hours'`).Scan(&out.HighAudit24h)
+
+	rows, err := r.pool.Query(ctx, `
+		SELECT a.id, a.action, a.entity_type, a.severity, COALESCE(u.email, 'sistem'), a.created_at
+		FROM audit_logs a
+		LEFT JOIN users u ON u.id = a.actor_user_id
+		WHERE a.severity = 'HIGH'
+		ORDER BY a.created_at DESC LIMIT 6`)
+	if err == nil {
+		defer rows.Close()
+		for rows.Next() {
+			var it domain.RecentAuditItem
+			if err := rows.Scan(&it.ID, &it.Action, &it.EntityType, &it.Severity, &it.ActorEmail, &it.CreatedAt); err == nil {
+				out.RecentHighAudits = append(out.RecentHighAudits, it)
+			}
+		}
+	}
+	return out, nil
+}
+
 func (r *Postgres) EmployeeDashboard(ctx context.Context, employeeID uuid.UUID, todayISO string, year int) (*domain.EmployeeDashboard, error) {
-	out := &domain.EmployeeDashboard{TodayStatus: "NOT_CHECKED_IN"}
+	out := &domain.EmployeeDashboard{
+		TodayStatus:      "NOT_CHECKED_IN",
+		UpcomingHolidays: make([]domain.UpcomingHoliday, 0),
+	}
 
 	// Status absensi hari ini
 	var st string
@@ -66,13 +108,44 @@ func (r *Postgres) EmployeeDashboard(ctx context.Context, employeeID uuid.UUID, 
 		JOIN leave_types lt ON lt.id = lb.leave_type_id
 		WHERE lb.employee_id = $1 AND lb.year = $2 AND lt.code = 'ANNUAL'`, employeeID, year).Scan(&out.AnnualLeaveRemain)
 
-	// Pengajuan aktif (cuti pending + koreksi pending + lembur pending)
+	// Rincian pengajuan aktif (cuti pending + koreksi pending + lembur pending)
 	_ = r.pool.QueryRow(ctx, `
-		SELECT (
-			(SELECT COUNT(*) FROM leave_requests WHERE employee_id = $1 AND status IN ('PENDING_MANAGER','PENDING_HR','CANCEL_REQUESTED')) +
-			(SELECT COUNT(*) FROM attendance_corrections WHERE employee_id = $1 AND status = 'PENDING') +
-			(SELECT COUNT(*) FROM overtime_requests WHERE employee_id = $1 AND status = 'PENDING')
-		)::int`, employeeID).Scan(&out.ActiveRequests)
+		SELECT
+			(SELECT COUNT(*)::int FROM leave_requests WHERE employee_id = $1 AND status IN ('PENDING_MANAGER','PENDING_HR','CANCEL_REQUESTED')),
+			(SELECT COUNT(*)::int FROM attendance_corrections WHERE employee_id = $1 AND status = 'PENDING'),
+			(SELECT COUNT(*)::int FROM overtime_requests WHERE employee_id = $1 AND status = 'PENDING')`,
+		employeeID).Scan(&out.PendingLeaves, &out.PendingCorrections, &out.PendingOvertimes)
+	out.ActiveRequests = out.PendingLeaves + out.PendingCorrections + out.PendingOvertimes
+
+	// Ringkasan kehadiran & lembur pribadi bulan berjalan
+	monthStart := todayISO[:7] + "-01"
+	_ = r.pool.QueryRow(ctx, `
+		SELECT
+			COUNT(*) FILTER (WHERE status IN ('PRESENT','LATE'))::int,
+			COUNT(*) FILTER (WHERE status = 'LATE')::int
+		FROM attendance_records
+		WHERE employee_id = $1 AND attendance_date BETWEEN $2::date AND $3::date`,
+		employeeID, monthStart, todayISO).Scan(&out.MonthPresentDays, &out.MonthLateDays)
+	_ = r.pool.QueryRow(ctx, `
+		SELECT COALESCE(SUM(calculated_multiplier_hours), 0)::float8
+		FROM overtime_requests
+		WHERE employee_id = $1 AND status = 'APPROVED' AND overtime_date BETWEEN $2::date AND $3::date`,
+		employeeID, monthStart, todayISO).Scan(&out.MonthOvertimeHours)
+
+	// 3 hari libur terdekat
+	if hRows, herr := r.pool.Query(ctx, `
+		SELECT to_char(holiday_date, 'YYYY-MM-DD'), name, holiday_type
+		FROM holidays
+		WHERE holiday_date >= $1::date
+		ORDER BY holiday_date ASC LIMIT 3`, todayISO); herr == nil {
+		defer hRows.Close()
+		for hRows.Next() {
+			var h domain.UpcomingHoliday
+			if err := hRows.Scan(&h.HolidayDate, &h.Name, &h.HolidayType); err == nil {
+				out.UpcomingHolidays = append(out.UpcomingHolidays, h)
+			}
+		}
+	}
 
 	// Slip gaji terakhir
 	var lp domain.LatestPayslipCard
@@ -92,7 +165,7 @@ func (r *Postgres) EmployeeDashboard(ctx context.Context, employeeID uuid.UUID, 
 }
 
 func (r *Postgres) ManagerDashboard(ctx context.Context, managerEmpID uuid.UUID, todayISO string) (*domain.ManagerDashboard, error) {
-	out := &domain.ManagerDashboard{}
+	out := &domain.ManagerDashboard{TeamMembers: make([]domain.TeamMemberToday, 0)}
 	err := r.pool.QueryRow(ctx, `
 		WITH team AS (
 			SELECT e.id
@@ -104,8 +177,14 @@ func (r *Postgres) ManagerDashboard(ctx context.Context, managerEmpID uuid.UUID,
 			(SELECT COUNT(*)::int FROM team),
 			(SELECT COUNT(*)::int FROM attendance_records ar JOIN team t ON t.id = ar.employee_id WHERE ar.attendance_date = $2::date AND ar.status IN ('PRESENT','LATE')),
 			(SELECT COUNT(*)::int FROM attendance_records ar JOIN team t ON t.id = ar.employee_id WHERE ar.attendance_date = $2::date AND ar.status = 'LATE'),
-			(SELECT COUNT(*)::int FROM attendance_records ar JOIN team t ON t.id = ar.employee_id WHERE ar.attendance_date = $2::date AND ar.status IN ('LEAVE','SICK','PERMIT'))`,
-		managerEmpID, todayISO).Scan(&out.TeamSize, &out.PresentToday, &out.LateToday, &out.OnLeaveToday)
+			(SELECT COUNT(*)::int FROM attendance_records ar JOIN team t ON t.id = ar.employee_id WHERE ar.attendance_date = $2::date AND ar.status IN ('LEAVE','SICK','PERMIT')),
+			(SELECT COUNT(*)::int FROM leave_requests lr JOIN team t ON t.id = lr.employee_id WHERE lr.status = 'PENDING_MANAGER'),
+			(SELECT COUNT(*)::int FROM attendance_corrections ac JOIN team t ON t.id = ac.employee_id WHERE ac.status = 'PENDING'),
+			(SELECT COUNT(*)::int FROM overtime_requests ot JOIN team t ON t.id = ot.employee_id WHERE ot.status = 'PENDING')`,
+		managerEmpID, todayISO).Scan(
+		&out.TeamSize, &out.PresentToday, &out.LateToday, &out.OnLeaveToday,
+		&out.PendingLeaves, &out.PendingCorrections, &out.PendingOvertimes,
+	)
 	if err != nil {
 		return nil, err
 	}
@@ -116,20 +195,44 @@ func (r *Postgres) ManagerDashboard(ctx context.Context, managerEmpID uuid.UUID,
 			WHERE delegator_employee_id = $1 AND is_active = true
 			  AND start_date <= $2::date AND end_date >= $2::date
 		)`, managerEmpID, todayISO).Scan(&out.ActiveDelegation)
+
+	// Status kehadiran anggota tim langsung hari ini (maks 8 orang)
+	if rows, rerr := r.pool.Query(ctx, `
+		SELECT e.id, e.employee_code, e.full_name, COALESCE(p.title, ''),
+		       COALESCE(ar.status, 'NOT_CHECKED_IN'), COALESCE(ar.work_mode, ''), ar.check_in_at
+		FROM employees e
+		JOIN employee_employments ee ON ee.employee_id = e.id AND ee.is_current
+		LEFT JOIN positions p ON p.id = ee.position_id
+		LEFT JOIN attendance_records ar ON ar.employee_id = e.id AND ar.attendance_date = $2::date
+		WHERE ee.manager_id = $1 AND e.employment_status IN ('ACTIVE','PROBATION','ON_LEAVE')
+		ORDER BY e.full_name ASC LIMIT 8`, managerEmpID, todayISO); rerr == nil {
+		defer rows.Close()
+		for rows.Next() {
+			var tm domain.TeamMemberToday
+			if err := rows.Scan(&tm.EmployeeID, &tm.EmployeeCode, &tm.FullName, &tm.PositionTitle, &tm.TodayStatus, &tm.WorkMode, &tm.CheckInAt); err == nil {
+				out.TeamMembers = append(out.TeamMembers, tm)
+			}
+		}
+	}
 	return out, nil
 }
 
 func (r *Postgres) HRDashboard(ctx context.Context, todayISO string) (*domain.HRDashboard, error) {
-	out := &domain.HRDashboard{}
+	out := &domain.HRDashboard{
+		ExpiringContracts:   make([]domain.ExpiringContract, 0),
+		DepartmentHeadcount: make([]domain.DeptHeadcountItem, 0),
+	}
 	err := r.pool.QueryRow(ctx, `
 		SELECT
 			COUNT(*) FILTER (WHERE e.employment_status IN ('ACTIVE','PROBATION','ON_LEAVE'))::int,
 			COUNT(*) FILTER (WHERE e.employment_status IN ('ACTIVE','PROBATION','ON_LEAVE') AND ee.employment_type = 'PERMANENT')::int,
 			COUNT(*) FILTER (WHERE e.employment_status IN ('ACTIVE','PROBATION','ON_LEAVE') AND ee.employment_type = 'PKWT')::int,
-			COUNT(*) FILTER (WHERE e.employment_status IN ('ACTIVE','PROBATION') AND ee.employment_type = 'PKWT' AND ee.effective_end_date BETWEEN $1::date AND ($1::date + INTERVAL '30 days'))::int
+			COUNT(*) FILTER (WHERE e.employment_status = 'PROBATION')::int,
+			COUNT(*) FILTER (WHERE e.employment_status IN ('ACTIVE','PROBATION') AND ee.employment_type = 'PKWT' AND ee.effective_end_date BETWEEN $1::date AND ($1::date + INTERVAL '30 days'))::int,
+			COUNT(*) FILTER (WHERE e.employment_status IN ('ACTIVE','PROBATION') AND ee.employment_type = 'PKWT' AND ee.effective_end_date BETWEEN $1::date AND ($1::date + INTERVAL '60 days'))::int
 		FROM employees e
 		LEFT JOIN employee_employments ee ON ee.employee_id = e.id AND ee.is_current`, todayISO).Scan(
-		&out.ActiveHeadcount, &out.PermanentCount, &out.PKWTCount, &out.ExpiringPKWT30d)
+		&out.ActiveHeadcount, &out.PermanentCount, &out.PKWTCount, &out.ProbationCount, &out.ExpiringPKWT30d, &out.ExpiringPKWT60d)
 	if err != nil {
 		return nil, err
 	}
@@ -142,6 +245,47 @@ func (r *Postgres) HRDashboard(ctx context.Context, todayISO string) (*domain.HR
 	if out.ActiveHeadcount > 0 {
 		out.AttendanceRatePct = math.Round((float64(out.PresentToday)/float64(out.ActiveHeadcount))*1000) / 10
 	}
+
+	// Daftar kontrak PKWT berakhir <= 60 hari ke depan (maks 5 orang)
+	if cRows, cerr := r.pool.Query(ctx, `
+		SELECT e.id, e.employee_code, e.full_name, COALESCE(d.name, '-'), COALESCE(p.title, '-'),
+		       to_char(ee.effective_end_date, 'YYYY-MM-DD'),
+		       (ee.effective_end_date - $1::date)::int
+		FROM employees e
+		JOIN employee_employments ee ON ee.employee_id = e.id AND ee.is_current
+		LEFT JOIN departments d ON d.id = ee.department_id
+		LEFT JOIN positions p ON p.id = ee.position_id
+		WHERE e.employment_status IN ('ACTIVE','PROBATION')
+		  AND ee.employment_type = 'PKWT'
+		  AND ee.effective_end_date IS NOT NULL
+		  AND ee.effective_end_date BETWEEN $1::date AND ($1::date + INTERVAL '60 days')
+		ORDER BY ee.effective_end_date ASC LIMIT 5`, todayISO); cerr == nil {
+		defer cRows.Close()
+		for cRows.Next() {
+			var ec domain.ExpiringContract
+			if err := cRows.Scan(&ec.EmployeeID, &ec.EmployeeCode, &ec.FullName, &ec.DepartmentName, &ec.PositionTitle, &ec.EndDate, &ec.DaysRemaining); err == nil {
+				out.ExpiringContracts = append(out.ExpiringContracts, ec)
+			}
+		}
+	}
+
+	// Distribusi karyawan aktif per departemen (untuk HR & Director)
+	if dRows, derr := r.pool.Query(ctx, `
+		SELECT d.name, COUNT(e.id)::int AS cnt
+		FROM departments d
+		JOIN employee_employments ee ON ee.department_id = d.id AND ee.is_current
+		JOIN employees e ON e.id = ee.employee_id AND e.employment_status IN ('ACTIVE','PROBATION','ON_LEAVE')
+		GROUP BY d.id, d.name
+		ORDER BY cnt DESC, d.name ASC LIMIT 8`); derr == nil {
+		defer dRows.Close()
+		for dRows.Next() {
+			var item domain.DeptHeadcountItem
+			if err := dRows.Scan(&item.DepartmentName, &item.ActiveCount); err == nil {
+				out.DepartmentHeadcount = append(out.DepartmentHeadcount, item)
+			}
+		}
+	}
+
 	return out, nil
 }
 
@@ -168,6 +312,17 @@ func (r *Postgres) PayrollDashboard(ctx context.Context) (*domain.PayrollDashboa
 		}
 	}
 
+	// Periode menunggu verifikasi Finance (status CALCULATED)
+	var waitVer domain.PayrollPeriodCard
+	if err := r.pool.QueryRow(ctx, `
+		SELECT id, period_code, name, status, to_char(payment_date, 'YYYY-MM-DD'),
+		       total_employees, ROUND(total_gross)::bigint, ROUND(total_net)::bigint, ROUND(total_company_cost)::bigint
+		FROM payroll_periods WHERE status = 'CALCULATED' ORDER BY period_code DESC LIMIT 1`).Scan(
+		&waitVer.ID, &waitVer.PeriodCode, &waitVer.Name, &waitVer.Status, &waitVer.PaymentDate,
+		&waitVer.TotalEmployees, &waitVer.TotalGross, &waitVer.TotalNet, &waitVer.TotalCompanyCost); err == nil {
+		out.AwaitingVerification = &waitVer
+	}
+
 	// Periode menunggu approval Director (status VERIFIED)
 	var wait domain.PayrollPeriodCard
 	if err := r.pool.QueryRow(ctx, `
@@ -179,7 +334,24 @@ func (r *Postgres) PayrollDashboard(ctx context.Context) (*domain.PayrollDashboa
 		out.AwaitingApproval = &wait
 	}
 
+	// Periode menunggu penguncian & penerbitan slip gaji (status APPROVED)
+	var waitLock domain.PayrollPeriodCard
+	if err := r.pool.QueryRow(ctx, `
+		SELECT id, period_code, name, status, to_char(payment_date, 'YYYY-MM-DD'),
+		       total_employees, ROUND(total_gross)::bigint, ROUND(total_net)::bigint, ROUND(total_company_cost)::bigint
+		FROM payroll_periods WHERE status = 'APPROVED' ORDER BY period_code DESC LIMIT 1`).Scan(
+		&waitLock.ID, &waitLock.PeriodCode, &waitLock.Name, &waitLock.Status, &waitLock.PaymentDate,
+		&waitLock.TotalEmployees, &waitLock.TotalGross, &waitLock.TotalNet, &waitLock.TotalCompanyCost); err == nil {
+		out.AwaitingLock = &waitLock
+	}
+
 	_ = r.pool.QueryRow(ctx, `SELECT COUNT(*)::int FROM payroll_adjustments WHERE status = 'PENDING'`).Scan(&out.PendingAdjustments)
+	_ = r.pool.QueryRow(ctx, `
+		SELECT
+			COUNT(*) FILTER (WHERE NOT EXISTS (SELECT 1 FROM employee_bank_accounts b WHERE b.employee_id = e.id))::int,
+			COUNT(*) FILTER (WHERE NOT EXISTS (SELECT 1 FROM employee_salary_components sc WHERE sc.employee_id = e.id AND sc.effective_end_date IS NULL))::int
+		FROM employees e
+		WHERE e.employment_status IN ('ACTIVE','PROBATION','ON_LEAVE')`).Scan(&out.MissingBankCount, &out.MissingSalaryCount)
 
 	// Tren 6 periode terakhir (kronologis lama -> baru untuk grafik)
 	rows, err := r.pool.Query(ctx, `

@@ -14,33 +14,69 @@ type LatestPayslipCard struct {
 	NetTakeHomePay int64     `json:"net_take_home_pay"`
 }
 
+type UpcomingHoliday struct {
+	HolidayDate string `json:"holiday_date"`
+	Name        string `json:"name"`
+	HolidayType string `json:"holiday_type"`
+}
+
 type EmployeeDashboard struct {
-	TodayStatus        string             `json:"today_status"` // NOT_CHECKED_IN | CHECKED_IN | CHECKED_OUT | LEAVE | HOLIDAY
-	CheckInAt          *time.Time         `json:"check_in_at,omitempty"`
-	CheckOutAt         *time.Time         `json:"check_out_at,omitempty"`
-	AnnualLeaveRemain  float64            `json:"annual_leave_remaining"`
-	ActiveRequests     int                `json:"active_requests"`
-	LatestPayslip      *LatestPayslipCard `json:"latest_payslip,omitempty"`
+	TodayStatus           string             `json:"today_status"` // NOT_CHECKED_IN | CHECKED_IN | CHECKED_OUT | LEAVE | HOLIDAY
+	CheckInAt             *time.Time         `json:"check_in_at,omitempty"`
+	CheckOutAt            *time.Time         `json:"check_out_at,omitempty"`
+	AnnualLeaveRemain     float64            `json:"annual_leave_remaining"`
+	ActiveRequests        int                `json:"active_requests"`
+	PendingLeaves         int                `json:"pending_leaves"`
+	PendingCorrections    int                `json:"pending_corrections"`
+	PendingOvertimes      int                `json:"pending_overtimes"`
+	MonthPresentDays      int                `json:"month_present_days"`
+	MonthLateDays         int                `json:"month_late_days"`
+	MonthOvertimeHours    float64            `json:"month_overtime_hours"`
+	LatestPayslip         *LatestPayslipCard `json:"latest_payslip,omitempty"`
+	UpcomingHolidays      []UpcomingHoliday  `json:"upcoming_holidays"`
+}
+
+type TeamMemberToday struct {
+	EmployeeID    uuid.UUID  `json:"employee_id"`
+	EmployeeCode  string     `json:"employee_code"`
+	FullName      string     `json:"full_name"`
+	PositionTitle string     `json:"position_title"`
+	TodayStatus   string     `json:"today_status"` // PRESENT | LATE | LEAVE | NOT_CHECKED_IN
+	WorkMode      string     `json:"work_mode,omitempty"`
+	CheckInAt     *time.Time `json:"check_in_at,omitempty"`
 }
 
 type ManagerDashboard struct {
-	TeamSize         int `json:"team_size"`
-	PresentToday     int `json:"present_today"`
-	LateToday        int `json:"late_today"`
-	OnLeaveToday     int `json:"on_leave_today"`
-	NotCheckedIn     int `json:"not_checked_in"`
-	ActiveDelegation bool `json:"active_delegation"`
+	TeamSize           int               `json:"team_size"`
+	PresentToday       int               `json:"present_today"`
+	LateToday          int               `json:"late_today"`
+	OnLeaveToday       int               `json:"on_leave_today"`
+	NotCheckedIn       int               `json:"not_checked_in"`
+	ActiveDelegation   bool              `json:"active_delegation"`
+	PendingLeaves      int               `json:"pending_leaves"`
+	PendingCorrections int               `json:"pending_corrections"`
+	PendingOvertimes   int               `json:"pending_overtimes"`
+	TeamMembers        []TeamMemberToday `json:"team_members"`
+}
+
+type DeptHeadcountItem struct {
+	DepartmentName string `json:"department_name"`
+	ActiveCount    int    `json:"active_count"`
 }
 
 type HRDashboard struct {
-	ActiveHeadcount    int     `json:"active_headcount"`
-	PermanentCount     int     `json:"permanent_count"`
-	PKWTCount          int     `json:"pkwt_count"`
-	ExpiringPKWT30d    int     `json:"expiring_pkwt_30d"`
-	PresentToday       int     `json:"present_today"`
-	AttendanceRatePct  float64 `json:"attendance_rate_pct"`
-	PendingAnomalies   int     `json:"pending_anomalies"`
-	PendingHRLeaves    int     `json:"pending_hr_leaves"`
+	ActiveHeadcount     int                 `json:"active_headcount"`
+	PermanentCount      int                 `json:"permanent_count"`
+	PKWTCount           int                 `json:"pkwt_count"`
+	ProbationCount      int                 `json:"probation_count"`
+	ExpiringPKWT30d     int                 `json:"expiring_pkwt_30d"`
+	ExpiringPKWT60d     int                 `json:"expiring_pkwt_60d"`
+	PresentToday        int                 `json:"present_today"`
+	AttendanceRatePct   float64             `json:"attendance_rate_pct"`
+	PendingAnomalies    int                 `json:"pending_anomalies"`
+	PendingHRLeaves     int                 `json:"pending_hr_leaves"`
+	ExpiringContracts   []ExpiringContract  `json:"expiring_contracts"`
+	DepartmentHeadcount []DeptHeadcountItem `json:"department_headcount"`
 }
 
 type PayrollPeriodCard struct {
@@ -67,21 +103,48 @@ type PayrollTrendPoint struct {
 }
 
 type PayrollDashboard struct {
-	ActivePeriod       *PayrollPeriodCard  `json:"active_period,omitempty"`
-	AwaitingApproval   *PayrollPeriodCard  `json:"awaiting_approval,omitempty"`
-	VarianceNetPct     *float64            `json:"variance_net_pct,omitempty"`
-	PendingAdjustments int                 `json:"pending_adjustments"`
-	Trend              []PayrollTrendPoint `json:"trend"`
+	ActivePeriod         *PayrollPeriodCard  `json:"active_period,omitempty"`
+	AwaitingVerification *PayrollPeriodCard  `json:"awaiting_verification,omitempty"`
+	AwaitingApproval     *PayrollPeriodCard  `json:"awaiting_approval,omitempty"`
+	AwaitingLock         *PayrollPeriodCard  `json:"awaiting_lock,omitempty"`
+	VarianceNetPct       *float64            `json:"variance_net_pct,omitempty"`
+	PendingAdjustments   int                 `json:"pending_adjustments"`
+	MissingBankCount     int                 `json:"missing_bank_count"`
+	MissingSalaryCount   int                 `json:"missing_salary_count"`
+	Trend                []PayrollTrendPoint `json:"trend"`
 }
 
 type DirectorDashboard struct {
-	TurnoverRate12mPct  float64 `json:"turnover_rate_12m_pct"`
-	OvertimeHoursMonth  float64 `json:"overtime_hours_month"`
+	TurnoverRate12mPct float64 `json:"turnover_rate_12m_pct"`
+	OvertimeHoursMonth float64 `json:"overtime_hours_month"`
+}
+
+type RecentAuditItem struct {
+	ID         uuid.UUID `json:"id"`
+	Action     string    `json:"action"`
+	EntityType string    `json:"entity_type"`
+	Severity   string    `json:"severity"`
+	ActorEmail string    `json:"actor_email"`
+	CreatedAt  time.Time `json:"created_at"`
+}
+
+type AdminDashboard struct {
+	TotalUsers             int               `json:"total_users"`
+	ActiveUsers            int               `json:"active_users"`
+	PendingActivationUsers int               `json:"pending_activation_users"`
+	LockedUsers            int               `json:"locked_users"`
+	DisabledUsers          int               `json:"disabled_users"`
+	TOTPEnabledUsers       int               `json:"totp_enabled_users"`
+	TOTPRequiredMissing    int               `json:"totp_required_missing"`
+	TotalRoles             int               `json:"total_roles"`
+	HighAudit24h           int               `json:"high_audit_24h"`
+	RecentHighAudits       []RecentAuditItem `json:"recent_high_audits"`
 }
 
 type DashboardResponse struct {
 	GeneratedAt time.Time          `json:"generated_at"`
 	TodayDate   string             `json:"today_date"`
+	Admin       *AdminDashboard    `json:"admin,omitempty"`
 	Employee    *EmployeeDashboard `json:"employee,omitempty"`
 	Manager     *ManagerDashboard  `json:"manager,omitempty"`
 	HR          *HRDashboard       `json:"hr,omitempty"`
